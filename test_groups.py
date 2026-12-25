@@ -1,0 +1,235 @@
+import unittest
+import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+
+import groups as g
+
+
+class Demo:
+    def __init__(self):
+        self.data = {"anchor": ("0_1", ["600000"])}
+        self.changes = []
+
+    def groups(self):
+        return str(len(self.changes)), {
+            n: (i, tuple(v)) for n, (i, v) in self.data.items()
+        }
+
+    def stocks(self):
+        return {"600000"}
+
+    def create(self, name, version):
+        assert version == str(len(self.changes))
+        self.data[name] = ("0_" + str(len(self.data) + 1), [])
+        self.changes.append(name)
+
+    def add(self, gid, code, version):
+        assert version == str(len(self.changes))
+        next(v for i, v in self.data.values() if i == gid).insert(0, code)
+        self.changes.append(code)
+
+
+class GroupTests(unittest.TestCase):
+    def setUp(self):
+        self.api = Demo()
+        self.plan = {"新组": ["600001", "000001"]}
+
+    def test_plan(self):
+        with TemporaryDirectory() as t:
+            p = Path(t) / "demo.zip"
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("新组.txt", "600001\r\n000001\r\n")
+            self.assertEqual(g.load(p), self.plan)
+            with zipfile.ZipFile(p, "a") as z:
+                z.writestr("其他.txt", "000001")
+            with self.assertRaises(g.Stop):
+                g.load(p)
+
+    def test_create_add_verify_repeat(self):
+        g.sync(self.api, self.plan, "anchor", True)
+        self.assertEqual(self.api.data["新组"][1], self.plan["新组"])
+        self.assertEqual(self.api.data["anchor"][1], ["600000"])
+        g.sync(self.api, self.plan, "anchor", True)
+        self.assertEqual(len(self.api.changes), 3)
+
+    def test_dry_run(self):
+        g.sync(self.api, self.plan, "anchor", False)
+        self.assertFalse(self.api.changes)
+
+    def test_missing_anchor(self):
+        with self.assertRaises(g.Stop):
+            g.sync(self.api, self.plan, "absent", True)
+        self.assertFalse(self.api.changes)
+
+    def test_conflict(self):
+        self.api.data["新组"] = ("0_3", ["600009"])
+        with self.assertRaises(g.Stop):
+            g.sync(self.api, self.plan, "anchor", True)
+        self.assertFalse(self.api.changes)
+
+    def test_no_retry_after_lost_write(self):
+        self.api.add = Mock()
+        with self.assertRaises(g.Stop):
+            g.sync(self.api, self.plan, "anchor", True)
+        self.api.add.assert_called_once()
+
+    def test_safe_response(self):
+        for obj in (
+            {"status_code": 401},
+            {"status_code": 0, "data": {"group_list": []}},
+            {"status_code": 0, "data": {"version": 3, "ids": "0_1", "group_list": []}},
+        ):
+            with self.assertRaises(g.Stop):
+                g.decode(obj)
+
+    def test_network(self):
+        api = g.Client()
+        api.http = Mock()
+        api.http.request.return_value.status_code = 302
+        with self.assertRaises(g.Stop):
+            api.create("示例", "4")
+        self.assertFalse(api.http.request.call_args.kwargs["allow_redirects"])
+        with self.assertRaises(g.Stop):
+            api.request("delete", {})
+        api.http.request.assert_called_once()
+
+    def test_market(self):
+        self.assertEqual(
+            [g.market(c) for c in ("600001", "688001", "000001", "300001")],
+            ["17", "17", "33", "33"],
+        )
+        with self.assertRaises(g.Stop):
+            g.market("not-a-stock")
+
+    def test_login_redirect(self):
+        client = g.Client()
+        client.http = Mock()
+        client.http.get.return_value.status_code = 302
+        with self.assertRaises(g.Stop):
+            client.key()
+        self.assertFalse(client.http.get.call_args.kwargs["allow_redirects"])
+
+    def test_login_failure_no_secret(self):
+        client = g.Client()
+        client.http = Mock()
+        client.http.get.return_value.status_code = 200
+        client.http.get.return_value.text = '<root><ret code="1" msg="private"/></root>'
+        with self.assertRaises(g.Stop) as error:
+            client.key()
+        self.assertNotIn("private", str(error.exception))
+
+    def test_credential_flow(self):
+        from unittest.mock import patch
+
+        client = g.Client()
+        client.http = Mock()
+
+        def xml(attrs):
+            r = Mock(status_code=200)
+            r.text = f'<root><ret code="0"/><item {attrs}/></root>'
+            return r
+
+        client.http.get.side_effect = [
+            xml('userid="123" sessionid="dummy" account="sample"'),
+            xml('passport="signvalid=test"'),
+            Mock(status_code=200, cookies={"userid": "123"}),
+        ]
+        with patch("groups.seal", return_value="encrypted"):
+            client.login((None, "v"), "example", "private")
+        self.assertEqual(client.http.get.call_count, 3)
+        for call in client.http.get.call_args_list:
+            self.assertFalse(call.kwargs["allow_redirects"])
+            self.assertNotIn("private", str(call))
+
+
+class StorageTests(unittest.TestCase):
+    def test_download_only(self):
+        api = g.Client()
+        api.http = Mock()
+        api.identity = ("example", "example")
+
+        def field(tag, data):
+            return bytes([tag, len(data)]) + data
+
+        content = field(10, b"5rWL6K+V") + field(26, b"000001,33")
+        raw = bytes([8, 1, 16, 3]) + field(26, field(26, content))
+        api.http.post.return_value = Mock(status_code=200, content=raw)
+        self.assertEqual(list(api.storage().values()), [("000001",)])
+        args = api.http.post.call_args.kwargs
+        self.assertFalse(args["allow_redirects"])
+        self.assertEqual(args["data"]["reqtype"], "download")
+        self.assertNotIn("files", args)
+
+    def test_invalid_storage(self):
+        for data in (
+            b"",
+            b"Forbidden",
+            b"{}",
+            b"\x08\x01",
+            b"\x08\x00\x10\x01\x1a\x80",
+        ):
+            with self.assertRaises(g.Stop):
+                g.parse_storage(data)
+
+
+class ImportChecks(unittest.TestCase):
+    def test_original_stocks_not_removed(self):
+        api = Demo()
+        api.stocks = Mock(side_effect=[{"000001"}, set()])
+        with self.assertRaises(g.Stop):
+            g.sync(api, {"test": ["000001"]}, "anchor", True)
+
+    def test_exact_replay(self):
+        api = Demo()
+        plan = {"a": ["000001"], "b": ["000002", "600003"]}
+        g.sync(api, plan, "anchor", True)
+        g.sync(api, plan, "anchor", True)
+        self.assertEqual(len(api.changes), 5)
+
+    def test_write_allowlist(self):
+        api = g.Client()
+        api.http = Mock()
+        r = api.http.request.return_value
+        r.status_code = 200
+        r.json.return_value = {"status_code": 0}
+        api.create("test", "3")
+        api.add("0_4", "600001", "4")
+        a, b = api.http.request.call_args_list
+        self.assertEqual(
+            a.args,
+            (
+                "POST",
+                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/group/v1/add",
+            ),
+        )
+        self.assertEqual(
+            b.args,
+            (
+                "POST",
+                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/content/v1/add",
+            ),
+        )
+        self.assertEqual(
+            b.kwargs["data"],
+            {
+                "from": "sjcg_gphone",
+                "num": "1",
+                "version": "4",
+                "content": "600001,17",
+                "id": "0_4",
+            },
+        )
+
+    def test_upstream_protocol_headers(self):
+        api = g.Client()
+        api.http = Mock()
+        api.identity = ("dummy", "dummy")
+        api.http.request.return_value.status_code = 403
+        api.http.post.return_value.status_code = 403
+        for call in (api.stocks, api.storage):
+            with self.assertRaises(g.Stop):
+                call()
+        for req in (api.http.request, api.http.post):
+            self.assertIn("Hexin_Gphone", req.call_args.kwargs["headers"]["User-Agent"])
