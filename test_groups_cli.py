@@ -82,6 +82,7 @@ class FakeService:
         self.prices = {"600000": "10.857"}
         self.absent, self.extra = set(), {}
         self.exdates, self.lines = {}, {}
+        self.conditions = {}
         self.log, self.faults, self.counts = [], {}, {}
 
     def paths(self):
@@ -175,7 +176,7 @@ class FakeService:
             blob = base64.b64encode(dumps(self.joined).encode()).decode()
             return self.xml(version="3", selfstock_detail=blob)
         if path == QUERY:
-            rows = [{"id": i, "name": n, "num": len(c), "attrs": '{"question":""}', "content":
+            rows = [{"id": i, "name": n, "num": len(c), "attrs": {"question": self.conditions.get(n, "")}, "content":
                      "|".join(c) + "|," + "|".join(self.market(x) for x in c) + "|"}
                     for i, n, c in self.groups]
             return self.json(status_code=0, data={
@@ -325,7 +326,57 @@ class CommandTests(unittest.TestCase):
     def test_list_marks_dynamic_group(self):
         self.assertEqual(self.run_cli("list"), 0)
         self.assertIn("'动态组' 动态组，未查询成员", self.output)
-        self.assertNotIn(DETAIL, self.service.paths())
+        self.assertFalse({DETAIL, PLATE} & set(self.service.paths()))
+
+    def test_details_list_dynamic_members(self):
+        self.service.conditions["动态组"] = "市盈率小于15"
+        self.service.markets = {"HK0700": "177"}
+        path = self.folder / "dynamic.xlsx"
+        self.assertEqual(self.run_cli("list", "--details", "--xlsx", str(path)), 0)
+        self.assertIn("'动态组' 3 动态组，条件：市盈率小于15", self.output)
+        self.assertRegex(self.output, r"000001 +33 .*平安银行")
+        self.assertEqual([f["query"] for _, p, f in self.service.log if p == PLATE], ["市盈率小于15"])
+        book = openpyxl.load_workbook(path)
+        self.addCleanup(book.close)
+        self.assertEqual([row[1] for row in book.active.iter_rows(values_only=True) if row[0] == "动态组"],
+                         ["600000", "000001", "HK0700"])
+        self.service.screened = []
+        self.assertEqual(self.run_cli("list", "--details"), 0)
+        self.assertIn("'动态组' 0 动态组", self.output)
+        self.assertFalse(self.service.writes())
+
+    def test_details_mark_unavailable_dynamic_groups(self):
+        self.service.groups.append(["1_8", "另一组", []])
+        self.service.conditions = {"动态组": "无法理解", "另一组": "条件甲"}
+        self.assertEqual(self.run_cli("list", "--details"), 1)
+        self.assertRegex(self.output, r"'动态组' 动态组，未获取成员：.*无法理解")
+        self.assertIn("'另一组' 3 动态组", self.output)
+        self.service.screened = [(f"{n:06d}", "33") for n in range(1000)]
+        self.assertEqual(self.run_cli("list", "--details"), 1)
+        self.assertRegex(self.output, r"'另一组' 动态组，未获取成员：命中 1000 只")
+        self.service.counts.clear()
+        self.service.faults = {(PLATE, 1): 429}
+        count = self.service.paths().count(PLATE)
+        self.assertEqual(self.run_cli("list", "--details"), 1)
+        self.assertEqual(self.service.paths().count(PLATE), count + 1)
+        self.assertRegex(self.output, r"'另一组' 动态组，未获取成员：.*限流")
+        self.assertEqual(self.run_cli("list", "--xlsx", str(self.folder / "part.xlsx")), 1)
+        self.assertRegex(self.output, r"'动态组' 动态组，未获取成员")
+
+    def test_details_retry_dynamic_group_once(self):
+        self.service.conditions["动态组"] = "条件甲"
+        self.service.screened.pop()
+        for faults, code, count in (((1,), 0, 2), ((1, 2), 1, 2)):
+            with self.subTest(faults):
+                self.service.counts.clear()
+                self.service.log.clear()
+                self.service.faults = {(PLATE, n): 502 for n in faults}
+                self.assertEqual(self.run_cli("list", "--details"), code)
+                self.assertEqual(self.service.paths().count(PLATE), count)
+        self.service.log.clear()
+        self.service.conditions["动态组"] = "无法理解"
+        self.assertEqual(self.run_cli("list", "--details"), 1)
+        self.assertEqual(self.service.paths().count(PLATE), 1)
 
     def test_details(self):
         self.service.groups = [["0_1", "旧组", ["600000", "000001"]], ["0_2", "空组", []]]
@@ -342,9 +393,10 @@ class CommandTests(unittest.TestCase):
             ["'空组'", "0"]])
         self.assertFalse(self.service.writes())
 
-    def test_details_report_dynamic_group_as_incomplete(self):
+    def test_details_report_dynamic_group_without_condition(self):
         self.assertEqual(self.run_cli("list", "--details"), 1)
-        self.assertIn("'动态组' 动态组，未查询成员", self.output)
+        self.assertIn("'动态组' 动态组，未获取成员：没有返回选股条件", self.output)
+        self.assertNotIn(PLATE, self.service.paths())
 
     def test_details_survive_missing_join_data(self):
         self.service.groups.pop()

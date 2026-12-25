@@ -273,6 +273,10 @@ class Limited(Stop):
     """接口限流，不再继续查询。"""
 
 
+class Unavailable(Stop):
+    """接口临时出错，可以稍后重试一次。"""
+
+
 def quota(http, action, codes, **body):
     """查询同花顺网页行情接口，不携带登录会话。返回以代码和市场编号为键的数据行。"""
     markets = {}
@@ -533,13 +537,43 @@ class Facts:
         return result
 
 
-def show(result, facts):
+def dynamic_members(conditions):
+    """按分组自带的选股条件查询动态组。返回各组成员和说明，未取得时成员为 None。"""
+    result, notes = dict.fromkeys(conditions), {}
+    limited, again = None, []
+
+    def query(name):
+        nonlocal limited
+        question = conditions[name]
+        try:
+            check(question, "没有返回选股条件")
+            if limited:
+                raise limited
+            found, _ = screen(question)
+            check(len(found) < 1000, f"命中 {len(found)} 只，超过 1000 只的上限")
+            result[name], notes[name] = tuple(found), f"动态组，条件：{question}"
+            return False
+        except Stop as exc:
+            limited = exc if isinstance(exc, Limited) else limited
+            notes[name] = f"动态组，未获取成员：{exc}"
+            return isinstance(exc, Unavailable)
+
+    for name in conditions:
+        if query(name):
+            again.append(name)
+    if again:
+        time.sleep(1)
+    for name in again:  # 临时出错的只重试一轮
+        query(name)
+    return result, notes
+
+
+def show(result, facts, notes):
     print(" ", facts.header())
     for name, items in result:
+        print(repr(name), *(() if items is None else (len(items),)), *((notes[name],) if name in notes else ()))
         if items is None:
-            print(repr(name), "动态组，未查询成员")
             continue
-        print(repr(name), len(items))
         for key in items:
             print(" ", facts.line(key))
 
@@ -777,10 +811,10 @@ def screen(question):
                 response.close()
                 if response.status_code in (403, 429):
                     raise Limited("选股接口限流，请过一段时间再试")
-                raise Stop("选股接口暂时不可用，请稍后再试")
+                raise Unavailable("选股接口暂时不可用，请稍后再试")
             obj = json.loads(bounded(response))
         except (requests.RequestException, ValueError):
-            raise Stop("选股接口连接失败") from None
+            raise Unavailable("选股接口连接失败") from None
     try:
         check(obj["status_code"] == 0, "接口无法理解该条件，请换一种说法")
         found = [(str(row["code"]), str(row["market"])) for row in obj["data"]["codes"]]
@@ -1036,7 +1070,15 @@ class Client:
         return obj
 
     def groups(self):
-        return decode(self.request("groups", {"from": "sjcg_gphone", "types": "0,1"}))
+        return self.group_list()[0]
+
+    def group_list(self):
+        """返回分组，以及各动态组的选股条件。"""
+        from ths import condition
+
+        obj = self.request("groups", {"from": "sjcg_gphone", "types": "0,1"})
+        groups = decode(obj)
+        return groups, {row["name"]: condition(row) for row in obj["data"]["group_list"] if is_dynamic(str(row["id"]))}
 
     def stock_list(self):
         obj = self.request("stocks", {})
@@ -1363,7 +1405,7 @@ def main(argv=None):
             append(api, plan, args.apply)
             return 0
         if args.command == "list":
-            _, groups = api.groups()
+            (_, groups), conditions = api.group_list()
             print("分组接口返回", len(groups), "组")
             if args.anchor:
                 print("旧组匹配", args.anchor in groups)
@@ -1384,11 +1426,16 @@ def main(argv=None):
                 for name, (ident, items) in groups.items():
                     print(repr(name), "动态组，未查询成员" if is_dynamic(ident) else len(items))
                 return int(not groups)
-            result = [("我的自选", stocks), *members(groups)]
+            found, notes = dynamic_members(conditions)
+            result = [("我的自选", stocks), *((name, found.get(name, items)) for name, items in members(groups))]
             keys = [key for _, items in result for key in items or []]
             facts = Facts(api, keys, quotes=args.quotes, adjusted=args.adjust)
             if args.details:
-                show(result, facts)
+                show(result, facts, notes)
+            else:
+                for name, items in found.items():
+                    if items is None:
+                        print(repr(name), notes[name], file=sys.stderr)
             if args.xlsx:
                 from ths import export
 

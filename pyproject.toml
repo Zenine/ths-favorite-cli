@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ths-favorite-cli"
-version = "0.2.0"
+version = "0.2.1"
 description = "同花顺自选股查询、选股、Excel 导出与分组管理"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
