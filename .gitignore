@@ -18,3 +18,4 @@
 !docs/images/
 !docs/images/*.svg
 !docs/images/*.png
+!chrome/popup.html

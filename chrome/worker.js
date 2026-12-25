@@ -38,40 +38,67 @@ async function collect(request) {
   };
 }
 
-async function run(tab, api, request) {
-  if (!isLocal(tab.url)) return;
+async function run(tab, api, request, code) {
+  if (!isLocal(tab.url)) return false;
   const [doc] = await api.scripting.executeScript({
     target: {tabId: tab.id},
-    func: () => document.title === '同花顺 · 本机只读接收' && window.top === window
+    func: () => document.title === '同花顺 · 本机只读接收' && window.top === window &&
+      document.querySelector('meta[name="pairing"]')?.content
   });
-  if (!doc?.result || !doc.documentId) return;
+  if (!doc?.result || !doc.documentId) return false;
+  if (!/^[0-9a-f]{32}$/.test(code)) throw Error('pairing');
+  const secret = Uint8Array.from(code.match(/../g), x => parseInt(x, 16));
+  const endpoint = new TextEncoder().encode(tab.url);
+  const digest = await crypto.subtle.digest('SHA-256', new Uint8Array([...secret, ...endpoint]));
+  const proof = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, '0')).join('');
+  if (proof !== doc.result) throw Error('pairing');
+
+  const key = await crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['encrypt']);
   const packet = await collect(request);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt(
+    {name: 'AES-GCM', iv, additionalData: endpoint}, key,
+    new TextEncoder().encode(JSON.stringify(packet))
+  );
+  if (sealed.byteLength + iv.length > 4000000) throw Error('size');
+  const body = new Uint8Array(iv.length + sealed.byteLength);
+  body.set(iv);
+  body.set(new Uint8Array(sealed), iv.length);
   const [done] = await api.scripting.executeScript({
     target: {tabId: tab.id, documentIds: [doc.documentId]},
-    args: [tab.url, packet],
-    func: async (expected, data) => {
+    args: [tab.url, Array.from(body)],
+    func: async (expected, bytes) => {
       if (location.href !== expected) return false;
       const res = await fetch(expected, {
         method: 'POST', mode: 'same-origin', credentials: 'omit', redirect: 'error',
-        body: new URLSearchParams({data: JSON.stringify(data)})
+        body: new Uint8Array(bytes)
       });
       if (res.ok) document.body.textContent = '已交给本机工具，请在终端查看读取结果。';
       return res.ok;
     }
   });
   if (!done?.result) throw Error('local');
+  return true;
 }
 
 if (typeof chrome !== 'undefined') {
-  chrome.action.onClicked.addListener(async tab => {
-    const badge = text => chrome.action.setBadgeText({tabId: tab.id, text});
+  document.querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = document.querySelector('button');
+    const status = document.querySelector('output');
+    const input = document.querySelector('input');
+    const code = input.value.trim();
+    input.value = '';
+    button.disabled = true;
+    status.textContent = '正在核对接收页，请保持弹窗打开。';
     try {
-      if (!isLocal(tab.url)) return await badge('本机');
-      await badge('…');
-      await run(tab, chrome, fetch);
-      await badge('');
-    } catch {
-      await badge('失败');
+      const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+      const ok = await run(tab, chrome, fetch, code);
+      status.textContent = ok ? '已发送，请查看终端。' : '请打开终端显示的本机地址。';
+    } catch (err) {
+      status.textContent = err.message === 'pairing' ? '配对失败，未查询自选。' : '读取失败，请检查登录状态和终端。';
+    } finally {
+      button.disabled = false;
     }
   });
 }

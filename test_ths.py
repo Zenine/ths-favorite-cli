@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
+
 import ths
 
 
@@ -15,13 +16,13 @@ class ReadOnly(unittest.TestCase):
     def setUp(self):
         self.http = Mock()
         self.groups = [
-            dict(id="0_2", name="=1+1", content="000001|600000|,33|17|"),
-            dict(id="1_2", name="行业", content=""),
+            {"id": "0_2", "name": "=1+1", "content": "000001|600000|,33|17|"},
+            {"id": "1_2", "name": "行业", "content": ""},
         ]
         self.http.get.side_effect = [
-            response(dict(errorCode=0, result=[dict(code="000001", marketid=33)])),
-            response(dict(status_code=0, data=dict(group_list=self.groups))),
-            response(dict(data=dict(codes=[dict(code="600000", market=17)]))),
+            response({"errorCode": 0, "result": [{"code": "000001", "marketid": 33}]}),
+            response({"status_code": 0, "data": {"group_list": self.groups}}),
+            response({"data": {"codes": [{"code": "600000", "market": 17}]}}),
         ]
 
     def test_lists(self):
@@ -43,7 +44,7 @@ class ReadOnly(unittest.TestCase):
         self.http.get.assert_not_called()
 
     def test_errors(self):
-        for item in [response({}, 302), response(dict(errorCode=1)), response({}),
+        for item in [response({}, 302), response({"errorCode": 1}), response({}),
                      RuntimeError("private-value")]:
             self.http.get.side_effect = [item]
             with self.assertRaises(ths.QueryError) as err:
@@ -51,9 +52,9 @@ class ReadOnly(unittest.TestCase):
             self.assertNotIn("private-value", str(err.exception))
 
     def test_partial(self):
-        self.http.get.side_effect = [response(dict(errorCode=0,result=[])),
-                                     response(dict(status_code=0,data=dict(group_list=self.groups))),
-                                     response(dict(data=None))]
+        self.http.get.side_effect = [response({"errorCode": 0,"result": []}),
+                                     response({"status_code": 0,"data": {"group_list": self.groups}}),
+                                     response({"data": None})]
         self.assertIsNone(ths.read(self.http)[2][1])
 
     def test_export(self):
@@ -135,11 +136,11 @@ class ReadOnly(unittest.TestCase):
 
     def test_browser_source_unpaged(self):
         from unittest.mock import patch
-        data = [dict(code=str(i), marketid=17) for i in range(102)]
+        data = [{"code": str(i), "marketid": 17} for i in range(102)]
         with patch("ths.receive_json", side_effect=[
-            dict(errorCode=0, result=data),
-            dict(status_code=0, data=dict(ids="0_2,1_2", group_list=self.groups)),
-            dict(data=dict(codes=[dict(code="C", market="33")]))
+            {"errorCode": 0, "result": data},
+            {"status_code": 0, "data": {"ids": "0_2,1_2", "group_list": self.groups}},
+            {"data": {"codes": [{"code": "C", "market": "33"}]}}
         ]) as receive:
             result = ths.read(None)
         self.assertEqual(len(result[0][1]), 102)
@@ -147,8 +148,8 @@ class ReadOnly(unittest.TestCase):
         self.assertIn("types=0%2C1", receive.call_args_list[1].args[1])
 
     def test_inconsistent_groups(self):
-        self.http.get.side_effect = [response(dict(errorCode=0,result=[])),
-                                     response(dict(status_code=0,data=dict(ids="2",group_list=[])))]
+        self.http.get.side_effect = [response({"errorCode": 0,"result": []}),
+                                     response({"status_code": 0,"data": {"ids": "2","group_list": []}})]
         with self.assertRaises(ths.QueryError):
             ths.read(self.http)
 
@@ -162,29 +163,29 @@ class ReadOnly(unittest.TestCase):
             ths.parse_form(url, url, b"data=not-json")
 
     def test_missing_group_id(self):
-        self.http.get.side_effect = [response(dict(errorCode=0, result=[])),
-                                     response(dict(status_code=0, data=dict(
-                                         ids="0_2,0_3", group_list=self.groups[:1])))]
+        self.http.get.side_effect = [response({"errorCode": 0, "result": []}),
+                                     response({"status_code": 0, "data": {
+                                         "ids": "0_2,0_3", "group_list": self.groups[:1]}})]
         with self.assertRaises(ths.QueryError):
             ths.read(self.http)
 
     def test_dynamic_limit(self):
-        self.http.get.side_effect = [response(dict(errorCode=0, result=[])),
-                                     response(dict(status_code=0, data=dict(
-                                         group_list=self.groups[1:]))),
-                                     response(dict(data=dict(codes=[
-                                         dict(code=str(i), market=33) for i in range(1000)])))]
+        self.http.get.side_effect = [response({"errorCode": 0, "result": []}),
+                                     response({"status_code": 0, "data": {
+                                         "group_list": self.groups[1:]}}),
+                                     response({"data": {"codes": [
+                                         {"code": str(i), "market": 33} for i in range(1000)]}})]
         self.assertIsNone(ths.read(self.http)[1][1])
 
     def test_zero_groups(self):
-        self.http.get.side_effect = [response(dict(errorCode=0, result=[dict(code="001", marketid=33)])),
-                                     response(dict(status_code=0, data=dict(ids="", group_list=[])))]
+        self.http.get.side_effect = [response({"errorCode": 0, "result": [{"code": "001", "marketid": 33}]}),
+                                     response({"status_code": 0, "data": {"ids": "", "group_list": []}})]
         self.assertEqual(ths.read(self.http), [("我的自选", [("001", "33")])])
 
     def test_extension_snapshot(self):
-        packet = dict(stocks=dict(errorCode=0, result=[dict(code="ABC", marketid=17)]),
-                      groups=dict(status_code=0, data=dict(group_list=self.groups)),
-                      dynamic={"行业": dict(data=dict(codes=[dict(code="C", market="33")]))})
+        packet = {"stocks": {"errorCode": 0, "result": [{"code": "ABC", "marketid": 17}]},
+                      "groups": {"status_code": 0, "data": {"group_list": self.groups}},
+                      "dynamic": {"行业": {"data": {"codes": [{"code": "C", "market": "33"}]}}}}
         result = ths.read(ths.Snapshot(packet))
         self.assertEqual(result[0], ("我的自选", [("ABC", "17")]))
         self.assertEqual(result[2], ("行业", [("C", "33")]))
@@ -196,15 +197,16 @@ class ReadOnly(unittest.TestCase):
     def test_known_groups_empty_is_incomplete(self):
         from unittest.mock import patch
         with patch("sys.argv", ["ths", "--chrome-auto"]), \
-                patch("ths.receive_json", return_value=dict(
-                    stocks=dict(errorCode=0, result=[]),
-                    groups=dict(status_code=0, data=dict(group_list=[])))):
+                patch("ths.receive_json", return_value={
+                    "stocks": {"errorCode": 0, "result": []},
+                    "groups": {"status_code": 0, "data": {"group_list": []}}}):
             self.assertEqual(ths.main(), 1)
 
 class ReleaseTests(unittest.TestCase):
     def test_portable_export_author(self):
-        import openpyxl
         from unittest.mock import patch
+
+        import openpyxl
         with tempfile.TemporaryDirectory() as d, patch.dict("os.environ", {"THS_EXPORT_AUTHOR":"Example User"}):
             f = Path(d)/"out.xlsx"
             ths.export(f, [("样例", [("000001","33")])])
@@ -217,3 +219,29 @@ class ReleaseTests(unittest.TestCase):
         import tomllib
         config = tomllib.loads(Path("pyproject.toml").read_text())
         self.assertEqual(config["project"]["scripts"],{"ths":"groups:main","ths-readonly":"ths:main"})
+
+    def test_neutral_export_and_anonymous_override(self):
+        from unittest.mock import patch
+
+        import openpyxl
+        for author,anonymous in [("",False),("Personal",True)]:
+            with tempfile.TemporaryDirectory() as d, patch.dict("os.environ", {"THS_EXPORT_AUTHOR":author}):
+                f = Path(d)/"out.xlsx"
+                ths.export(f, [("样例", [])], anonymous=anonymous)
+                book = openpyxl.load_workbook(f)
+                self.assertEqual(book.properties.creator,"THS Favorite CLI")
+                self.assertEqual(book.properties.lastModifiedBy,"THS Favorite CLI")
+                book.close()
+
+    def test_browser_environment(self):
+        from unittest.mock import patch
+        with (
+            patch.dict("os.environ", {"THS_PASSWORD":"test","https_proxy":"test","THS_USERNAME":"test"}),
+            patch("playwright.sync_api.sync_playwright") as pw,
+        ):
+            manager = pw.return_value.__enter__.return_value
+            manager.chromium.launch.side_effect = RuntimeError
+            with self.assertRaises(RuntimeError):
+                ths.login()
+            env = manager.chromium.launch.call_args.kwargs["env"]
+            self.assertFalse({"THS_PASSWORD","https_proxy","THS_USERNAME"} & env.keys())

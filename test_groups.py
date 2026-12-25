@@ -106,16 +106,18 @@ class GroupTests(unittest.TestCase):
     def test_login_redirect(self):
         client = g.Client()
         client.http = Mock()
-        client.http.get.return_value.status_code = 302
+        client.http.post.return_value.status_code = 302
         with self.assertRaises(g.Stop):
             client.key()
-        self.assertFalse(client.http.get.call_args.kwargs["allow_redirects"])
+        self.assertFalse(client.http.post.call_args.kwargs["allow_redirects"])
 
     def test_login_failure_no_secret(self):
         client = g.Client()
         client.http = Mock()
-        client.http.get.return_value.status_code = 200
-        client.http.get.return_value.text = '<root><ret code="1" msg="private"/></root>'
+        client.http.post.return_value.status_code = 200
+        client.http.post.return_value.iter_content.return_value = [
+            b'<root><ret code="1" msg="private"/></root>'
+        ]
         with self.assertRaises(g.Stop) as error:
             client.key()
         self.assertNotIn("private", str(error.exception))
@@ -128,18 +130,29 @@ class GroupTests(unittest.TestCase):
 
         def xml(attrs):
             r = Mock(status_code=200)
-            r.text = f'<root><ret code="0"/><item {attrs}/></root>'
+            r.iter_content.return_value = [
+                f'<root><ret code="0"/><item {attrs}/></root>'.encode()
+            ]
             return r
 
-        client.http.get.side_effect = [
+        client.http.post.side_effect = [
             xml('userid="123" sessionid="dummy" account="sample"'),
             xml('passport="signvalid=test"'),
-            Mock(status_code=200, cookies={"userid": "123"}),
+            Mock(
+                status_code=200,
+                cookies={"userid": "123"},
+                iter_content=Mock(return_value=[]),
+            ),
         ]
         with patch("groups.seal", return_value="encrypted"):
             client.login((None, "v"), "example", "private")
-        self.assertEqual(client.http.get.call_count, 3)
-        for call in client.http.get.call_args_list:
+        client.http.get.assert_not_called()
+        self.assertEqual(client.http.post.call_count, 3)
+        for call in client.http.post.call_args_list:
+            self.assertNotIn("params", call.kwargs)
+            self.assertIn("data", call.kwargs)
+            self.assertNotIn("?", call.args[0])
+        for call in client.http.post.call_args_list:
             self.assertFalse(call.kwargs["allow_redirects"])
             self.assertNotIn("private", str(call))
 
@@ -155,7 +168,9 @@ class StorageTests(unittest.TestCase):
 
         content = field(10, b"5rWL6K+V") + field(26, b"000001,33")
         raw = bytes([8, 1, 16, 3]) + field(26, field(26, content))
-        api.http.post.return_value = Mock(status_code=200, content=raw)
+        api.http.post.return_value = Mock(
+            status_code=200, iter_content=Mock(return_value=[raw])
+        )
         self.assertEqual(list(api.storage().values()), [("000001",)])
         args = api.http.post.call_args.kwargs
         self.assertFalse(args["allow_redirects"])
@@ -193,7 +208,7 @@ class ImportChecks(unittest.TestCase):
         api.http = Mock()
         r = api.http.request.return_value
         r.status_code = 200
-        r.json.return_value = {"status_code": 0}
+        r.iter_content.return_value = [b'{"status_code": 0}']
         api.create("test", "3")
         api.add("0_4", "600001", "4")
         a, b = api.http.request.call_args_list
@@ -233,3 +248,71 @@ class ImportChecks(unittest.TestCase):
                 call()
         for req in (api.http.request, api.http.post):
             self.assertIn("Hexin_Gphone", req.call_args.kwargs["headers"]["User-Agent"])
+
+
+class SafetyTests(unittest.TestCase):
+    def test_zip_limits(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as t:
+            p = Path(t) / "demo.zip"
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("a.txt", "600001")
+                z.writestr("b.txt", "000001")
+            for name, limit in [
+                ("MAX_FILES", 1),
+                ("MAX_TOTAL", 11),
+                ("MAX_ARCHIVE", 4),
+            ]:
+                with (
+                    self.subTest(name=name),
+                    patch.object(g, name, limit, create=True),
+                    self.assertRaises(g.Stop),
+                ):
+                    g.load(p)
+
+    def test_stream_limit(self):
+        r = Mock(status_code=200)
+        r.iter_content.return_value = [b"123", b"456"]
+        with self.assertRaises(g.Stop):
+            g.bounded(r, 5)
+        r.close.assert_called_once()
+
+    def test_reject_dtd(self):
+        client = g.Client()
+        client.http = Mock()
+        r = client.http.post.return_value
+        r.status_code = 200
+        r.iter_content.return_value = [
+            b'<!DOCTYPE root><root><ret code="0"/><item/></root>'
+        ]
+        with self.assertRaises(g.Stop):
+            client.auth("test", {})
+
+    def test_no_retry_or_transport_details(self):
+        client = g.Client()
+        client.http = Mock()
+        client.http.post.side_effect = g.requests.RequestException("private")
+        with self.assertRaises(g.Stop) as error:
+            client.auth("test", {})
+        self.assertNotIn("private", str(error.exception))
+        client.http.get.assert_not_called()
+        client.http.post.assert_called_once()
+
+    def test_public_key_response_encoding(self):
+        client = g.Client()
+        client.http = Mock()
+        r = client.http.post.return_value
+        r.status_code = 200
+        xml = '<?xml version="1.0" encoding="GB2312"?><root><ret code="0"/><item note="测试"/></root>'
+        r.iter_content.return_value = [xml.encode("gb2312")]
+        self.assertEqual(client.auth("test", {})["note"], "测试")
+
+    def test_invalid_argument_redacted(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        output = StringIO()
+        with redirect_stderr(output), self.assertRaises(SystemExit):
+            g.main(["groups", "private-value"])
+        self.assertNotIn("private-value", output.getvalue())

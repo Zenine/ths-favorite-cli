@@ -3,10 +3,10 @@
 
 import argparse
 import base64
+import json
 import os
 import re
 import sys
-import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from datetime import datetime, timedelta
@@ -15,6 +15,8 @@ from pathlib import Path
 import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
 
 
 class Stop(Exception):
@@ -34,18 +36,45 @@ def market(code):
     return "17" if code.startswith("6") else "33"
 
 
+MAX_ARCHIVE = 2 * 1024 * 1024
+MAX_FILES = 100
+MAX_TOTAL = 1024 * 1024
+
+
+def bounded(response, limit=4_000_000):
+    body = bytearray()
+    try:
+        check(response.status_code == 200, "服务端未确认请求，请先回读")
+        for chunk in response.iter_content(16384):
+            check(len(body) + len(chunk) <= limit, "响应超过上限")
+            body.extend(chunk)
+        return bytes(body)
+    finally:
+        response.close()
+
+
 def load(path):
+    check(Path(path).stat().st_size <= MAX_ARCHIVE, "压缩包超过 2 MiB")
+    remaining = MAX_TOTAL
     result, seen = {}, set()
     with zipfile.ZipFile(path) as z:
+        check(len(z.infolist()) <= MAX_FILES, "分组超过 100 个")
         for entry in z.infolist():
             check(
-                entry.file_size < 65536
+                entry.file_size <= remaining
+                and entry.file_size < 65536
+                and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                and entry.orig_filename == entry.filename
                 and re.fullmatch(r"[\w-]{1,16}\.txt", entry.filename),
                 "压缩包中有无效文件",
             )
             name = entry.filename[:-4]
             check(name not in result and name != "我的自选", "分组名称冲突")
-            codes = z.read(entry).decode("utf-8-sig").splitlines()
+            with z.open(entry) as src:
+                raw = src.read(min(65536, remaining + 1))
+                check(len(raw) == entry.file_size and not src.read(1), "清单大小异常")
+            remaining -= len(raw)
+            codes = raw.decode("utf-8-sig").splitlines()
             check(codes, "清单为空")
             for c in codes:
                 market(c)
@@ -179,10 +208,11 @@ class Client:
             headers=DATA_HEADERS,
             allow_redirects=False,
             timeout=12,
+            stream=True,
             **kwargs,
         )
-        check(r.status_code == 200, f"{action} 请求失败 HTTP {r.status_code}")
-        obj = r.json()
+        raw = bounded(r)
+        obj = json.loads(raw)
         check(isinstance(obj, dict))
         if method == "POST":
             check(obj.get("status_code") == 0, "服务端未确认写入，请先回读")
@@ -214,15 +244,28 @@ class Client:
             },
         )
 
+    def _post_login(self, url, params, step):
+        try:
+            response = self.http.post(
+                url, data=params, allow_redirects=False, timeout=12, stream=True
+            )
+            raw = bounded(response, 131072)
+        except requests.RequestException:
+            raise Stop(step + "连接失败，未重试") from None
+        return response.cookies, raw
+
     def auth(self, step, params):
-        response = self.http.get(
-            "https://auth.10jqka.com.cn/verify2",
-            params=params,
-            allow_redirects=False,
-            timeout=12,
-        )
-        check(response.status_code == 200, step + "访问失败")
-        root = ET.fromstring(response.text)
+        _, raw = self._post_login("https://auth.10jqka.com.cn/verify2", params, step)
+        try:
+            if re.match(
+                rb"""<\?xml[^>]*encoding=["']gb(?:2312|k|18030)["']""",
+                raw,
+                re.IGNORECASE,
+            ):
+                raw = raw.decode("gb18030")
+            root = ET.fromstring(raw, forbid_dtd=True)
+        except (DefusedXmlException, ET.ParseError, ValueError):
+            raise Stop("认证响应格式异常") from None
         ret = root.find("ret")
         item = root.find("item")
         check(
@@ -235,6 +278,12 @@ class Client:
         data = self.auth("获取登录公钥", {"reqtype": "do_rsa", "type": "get_pubkey"})
         pub = serialization.load_pem_public_key(data["pubkey"].encode("ascii"))
         check(isinstance(pub, rsa.RSAPublicKey), "登录公钥格式异常")
+        check(pub.key_size >= 1024, "登录公钥不符合接口最低要求")
+        if pub.key_size < 2048:
+            print(
+                "提示：服务端仍使用旧规格登录公钥，传输依赖 HTTPS 保护。",
+                file=sys.stderr,
+            )
         return pub, data.get("rsa_version") or "default_5"
 
     def login(self, key, account, password):
@@ -277,14 +326,13 @@ class Client:
             None,
         )
         check(sig, "登录确认信息不完整")
-        response = self.http.get(
+        cookies, _ = self._post_login(
             "https://upass.10jqka.com.cn/docookie2.php",
-            params={"userid": uid, "sessionid": sid, "signvalid": sig},
-            allow_redirects=False,
-            timeout=12,
+            {"userid": uid, "sessionid": sid, "signvalid": sig},
+            "会话确认",
         )
         check(
-            response.status_code == 200 and response.cookies.get("userid") == uid,
+            cookies.get("userid") == uid,
             "未能确认登录会话与账号一致",
         )
         self.identity = (uid, sid)
@@ -310,9 +358,10 @@ class Client:
             headers=DATA_HEADERS,
             timeout=12,
             allow_redirects=False,
+            stream=True,
         )
-        check(r.status_code == 200, f"分组下载 HTTP {r.status_code}，未写入")
-        return parse_storage(r.content)
+        raw = bounded(r)
+        return parse_storage(raw)
 
 
 def fields(raw):
@@ -373,8 +422,13 @@ def seal(pub, value):
     ).decode("ascii")
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "参数无效，请使用 --help 查看说明。\n")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("module", choices=["groups"])
     parser.add_argument("command", choices=["preflight", "list", "import", "verify"])
     parser.add_argument("archive", nargs="?", type=Path)

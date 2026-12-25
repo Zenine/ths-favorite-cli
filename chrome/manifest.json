@@ -1,14 +1,19 @@
 {
   "manifest_version": 3,
   "name": "同花顺自选只读助手",
-  "version": "0.1.0",
-  "description": "在本机只读工具页面点击后获取自选和分组，结果仅交给当前本机页面。",
-  "action": {"default_title": "读取同花顺自选与分组"},
-  "permissions": ["activeTab", "scripting"],
+  "version": "0.1.1",
+  "description": "在扩展弹窗配对后读取自选和分组，加密返回本次终端会话。",
+  "action": {
+    "default_title": "读取同花顺自选与分组",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
   "host_permissions": [
     "https://t.10jqka.com.cn/*",
     "https://ugc.10jqka.com.cn/*",
     "https://apigate.10jqka.com.cn/*"
-  ],
-  "background": {"service_worker": "worker.js"}
+  ]
 }

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>自选股只读查询</title>
+<style>
+body{width:290px;margin:18px;color:#42121b;font:14px/1.6 system-ui}
+h1{font-size:19px}input,button{display:block;width:100%;box-sizing:border-box;padding:9px;border-radius:6px;margin:10px 0}
+input{border:1px solid #bbada8}button{background:#ba1025;color:white;border:0;font-weight:bold}button:disabled{opacity:.6}
+</style>
+<h1>自选股只读查询</h1>
+<form autocomplete="off">
+<label>请粘贴本次终端显示的配对码
+<input type="password" autocomplete="off" required pattern="[a-f0-9]{32}" maxlength="32"></label>
+<button>配对并读取自选股</button>
+</form>
+<output aria-live="polite">只在此处输入配对码，无需账号或密码。</output>
+<script src="worker.js"></script>
+</html>

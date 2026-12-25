@@ -1,4 +1,4 @@
-![THS Favorite CLI 同花顺自选工具](docs/images/banner.png)
+![同花顺自选股工具 · THS Favorite CLI](docs/images/banner.png)
 
 # THS Favorite CLI
 
@@ -23,7 +23,7 @@ ths-readonly --help
 | 想做什么 | 从这里开始 | 需要什么 |
 | --- | --- | --- |
 | 查看自选股与分组 | `ths-readonly --details` | Chrome，在独立窗口登录 |
-| 导出表格 | `ths-readonly --xlsx watchlist.xlsx` | 新的文件名，避免覆盖 |
+| 导出表格 | `ths-readonly --anonymous --xlsx watchlist.xlsx` | 新的文件名，分享前检查作者和自选明细 |
 | 核对手机上的自建组 | `ths groups list` | 同花顺普通账号，无需 Chrome |
 | 检查分组压缩包 | `ths groups preflight watchlist.zip` | 访问登录公钥接口，无需账号 |
 
@@ -48,7 +48,7 @@ ths groups import watchlist.zip --anchor "已有组名" --apply
 ths groups verify watchlist.zip --anchor "已有组名"
 ```
 
-同名组成员完全相同就跳过，成员不同则停止。新组逐只添加，每次添加后立即回读。**写入中断可能留下部分成员**，请先查明实际状态，再按[中断处理](docs/groups.md#中断处理)操作。
+同名普通组成员完全相同就跳过，动态组重名或成员不同则停止。新组逐只添加，每次添加后立即回读。**写入中断可能留下部分成员**，请先查明实际状态，再按[中断处理](docs/groups.md#中断处理)操作。
 
 ## 两种入口如何配合
 
@@ -58,7 +58,7 @@ ths groups verify watchlist.zip --anchor "已有组名"
 
 ## 开发与验证
 
-在已安装项目的虚拟环境中运行 `make verify`，另需 Make 和 Node.js 22。测试使用模拟数据和本机回环地址，不访问真实账号。Chrome 扩展仍为实验功能，安装 Python 包不会加载扩展。参见[验证范围](TODO.md)和[安全说明](SECURITY.md)。
+在已安装项目的虚拟环境中运行 `make verify`，另需 Make 和 Node.js 22。测试使用模拟数据和本机回环地址，不访问真实账号。Chrome 扩展需要在弹窗输入本次终端配对码，仍为实验功能，安装 Python 包不会加载扩展。参见[验证范围](TODO.md)和[安全说明](SECURITY.md)。
 
 ## 来源与许可
 

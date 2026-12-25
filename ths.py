@@ -1,17 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """同花顺自选股只读查询。"""
 import argparse
-import getpass
+import hashlib
 import html
 import json
+import os
+import re
+import secrets
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlencode
-import re
-import os
-import sys
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 HOME = "https://www.10jqka.com.cn/"
 ROUTES = {
@@ -31,13 +35,14 @@ def parse_form(origin, expected, raw):
     form = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=1)
     data = json.loads(form.get("data", [""])[0])
     if not isinstance(data, dict):
-        raise ValueError
+        raise ValueError  # noqa: TRY004 表单内容不符合约定
     return data
 
 
 def receive_json(key, url):
     """仅接收当前步骤的公开查询页面正文，不访问浏览器配置。"""
     received = []
+    key = html.escape(key)
     page = f"""<!doctype html><meta charset="utf-8"><title>只读查询 · {key}</title>
     <main><h1>{key}</h1><p><a href="{html.escape(url or "")}" target="_blank"
     rel="noopener noreferrer">打开同花顺查询页</a></p>
@@ -49,9 +54,10 @@ def receive_json(key, url):
     path = "/"
     if url is None:
         path = "/ths-readonly"
+        secret = secrets.token_bytes(16)
         page = """<!doctype html><meta charset="utf-8"><title>同花顺 · 本机只读接收</title>
         <h1>同花顺自选与分组</h1>
-        <p>核对地址与终端一致后，点击已安装的同花顺自选只读助手。无需粘贴任何信息。</p>
+        <p>确认地址与终端一致。配对码只输入扩展弹窗，不要在网页填写。</p>
         <p>若扩展提示失败，请检查官网登录状态或重新运行命令。</p>"""
 
     class Handler(BaseHTTPRequestHandler):
@@ -85,9 +91,18 @@ def receive_json(key, url):
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 4000000:
                     raise ValueError
-                received.append(parse_form(self.headers["Origin"], origin,
-                                           self.rfile.read(length)))
-            except (ValueError, RecursionError):
+                raw = self.rfile.read(length)
+                if url is None:
+                    if len(raw) < 28:
+                        raise ValueError
+                    plain = AESGCM(secret).decrypt(raw[:12], raw[12:], endpoint)
+                    data = json.loads(plain)
+                    if not isinstance(data, dict):
+                        raise ValueError
+                else:
+                    data = parse_form(self.headers["Origin"], origin, raw)
+                received.append(data)
+            except (InvalidTag, ValueError, RecursionError):
                 self.reply(400, "来源或格式无效，请返回重试。")
                 return
             self.reply(200, "本机已收到，请回终端查看下一步。")
@@ -104,7 +119,13 @@ def receive_json(key, url):
     with Receiver(("127.0.0.1", 0), Handler) as server:
         host = f"127.0.0.1:{server.server_port}"
         origin = "http://" + host
-        print(f"{key} · 在 Chrome 打开 {origin}{path} ，五分钟内有效", flush=True)
+        message = f"{key} · 在 Chrome 打开 {origin}{path} ，五分钟内有效"
+        if url is None:
+            endpoint = (origin + path).encode("ascii")
+            proof = hashlib.sha256(secret + endpoint).hexdigest()
+            page = page.replace("<title>", f'<meta name="pairing" content="{proof}"><title>')
+            message += f"。仅限扩展弹窗，配对码：{secret.hex()}"
+        print(message, flush=True)
         server.timeout = 1
         deadline = time.monotonic() + 300
         while not received:
@@ -154,7 +175,7 @@ def fetch(http, key, name=""):
             res.dispose()
     except QueryError:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 浏览器异常可能含会话信息
         raise QueryError(f"{key}请求失败或返回非预期数据") from None
 
 
@@ -217,10 +238,11 @@ def read(http):
         raise QueryError(f"{stage}数据格式异常，无法确认清单") from None
 
 
-def export(path, result):
+def export(path, result, *, anonymous=False):
     from openpyxl import Workbook
     book = Workbook()
-    book.properties.creator = book.properties.lastModifiedBy = os.getenv("THS_EXPORT_AUTHOR") or getpass.getuser()
+    author = "" if anonymous else os.getenv("THS_EXPORT_AUTHOR", "").strip()
+    book.properties.creator = book.properties.lastModifiedBy = author or "THS Favorite CLI"
     sheet = book.active
     sheet.title = "自选明细"
     sheet.append(["分组", "股票代码", "市场编号", "备注"])
@@ -248,7 +270,7 @@ def open_login(page):
     controls = ('input[type=password]:visible, input[type=tel]:visible, '
                 'input[placeholder*=手机]:visible, input[placeholder*=账号]:visible, '
                 'input[placeholder*=验证码]:visible, img[alt*=二维码]:visible')
-    denied = re.compile(r"Nginx forbidden|403 Forbidden|拒绝访问", re.I)
+    denied = re.compile(r"Nginx forbidden|403 Forbidden|拒绝访问", re.IGNORECASE)
     for _ in range(40):
         ready = False
         for window in page.context.pages:
@@ -271,7 +293,10 @@ def open_login(page):
 def login():
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True)
+        browser_env = {k: v for k, v in os.environ.items()
+                       if not k.upper().endswith("_PROXY") and not k.upper().startswith("THS_")}
+        browser = p.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True,
+                                    env=browser_env)
         try:
             ctx = browser.new_context(accept_downloads=False)
             page = ctx.new_page()
@@ -284,7 +309,7 @@ def login():
             try:
                 page.get_by_role("button", name="登录", exact=True).wait_for(
                     state="visible", timeout=10000)
-            except Exception:
+            except Exception:  # noqa: BLE001 浏览器异常可能含会话信息
                 raise QueryError("未找到官网登录入口，已停止查询") from None
             open_login(page)
             input("请在新开的同花顺官网窗口登录，完成后在终端按回车查询。")
@@ -306,6 +331,7 @@ def main():
     modes.add_argument("--chrome", action="store_true",
                         help="通过本机页面逐项接收已登录 Chrome 的查询结果")
     parser.add_argument("--details", action="store_true", help="在本地显示分组和股票代码")
+    parser.add_argument("--anonymous", action="store_true", help="导出时忽略自定义作者，使用工具名")
     parser.add_argument("--xlsx", type=Path, help="导出到新的 Excel 文件")
     args = parser.parse_args()
     if args.xlsx and (args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists()):
@@ -328,13 +354,13 @@ def main():
             for name, items in result:
                 print(repr(name), repr(items) if items is not None else "未获取")
         if args.xlsx:
-            export(args.xlsx, result)
+            export(args.xlsx, result, anonymous=args.anonymous)
         return int(bool(missing) or len(result) == 1)
     except QueryError as err:
         print(str(err), file=sys.stderr)
     except (KeyboardInterrupt, EOFError):
         print("已取消", file=sys.stderr)
-    except Exception:
+    except Exception:  # noqa: BLE001 浏览器异常可能含会话信息
         print("浏览器启动、官网访问或导出失败，已隐藏原始异常。", file=sys.stderr)
     return 2
 

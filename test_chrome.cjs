@@ -44,6 +44,8 @@ test('仅允许指定域和必要权限',()=>{
   assert.deepEqual(manifest.host_permissions,['https://t.10jqka.com.cn/*',
     'https://ugc.10jqka.com.cn/*','https://apigate.10jqka.com.cn/*'])
   assert.equal(manifest.content_scripts,undefined)
+  assert.equal(manifest.action.default_popup,'popup.html')
+  assert.match(require('node:fs').readFileSync('chrome/popup.html','utf8'), /src="worker.js"/)
 })
 test('模拟扩展点击与真实 Python 接收端联调', {timeout:10000},async t=>{
   const child=spawn('python3',['-B','ths.py','--chrome-auto','--details'])
@@ -54,16 +56,27 @@ test('模拟扩展点击与真实 Python 接收端联调', {timeout:10000},async
   const [line]=await once(child.stdout,'data')
   const url=line.toString().match(/http:\/\/127\.0\.0\.1:\d+\/ths-readonly/)[0]
   const page=await fetch(url)
-  assert.match(await page.text(),/同花顺 · 本机只读接收/)
+  const html=await page.text()
+  assert.match(html,/同花顺 · 本机只读接收/)
+  const pairing=line.toString().match(/配对码：([a-f0-9]{32})/)[1]
+  assert.ok(!html.includes(pairing))
+  const proof=html.match(/name="pairing" content="([a-f0-9]{64})"/)[1]
+  const plain=await fetch(url,{method:'POST',headers:{Origin:new URL(url).origin},body:'data=%7B%7D'})
+  assert.equal(plain.status,400)
+  const invalid=await fetch(url,{method:'POST',headers:{Origin:new URL(url).origin},body:new Uint8Array(48)})
+  assert.equal(invalid.status,400)
   const bad=await fetch(url,{method:'POST',headers:{Origin:'https://example.org'},body:'data=%7B%7D'})
   assert.equal(bad.status,400)
   const docs={scripting:{executeScript:async({target,args,func})=>{
-    if(!args) return [{result:true,documentId:'test-document'}]
+    if(!args) return [{result:proof,documentId:'test-document'}]
     assert.deepEqual(target.documentIds,['test-document'])
     const vm=require('node:vm')
     const send=vm.runInNewContext('('+func.toString()+')',{
       location:{href:url},document:{body:{}},URLSearchParams,
-      fetch:(dest,opts)=>fetch(dest,{...opts,headers:{Origin:new URL(url).origin}})
+      fetch:(dest,opts)=>{
+        assert.ok(!Buffer.from(opts.body).includes('000001'))
+        return fetch(dest,{...opts,headers:{Origin:new URL(url).origin}})
+      }
     })
     return [{result:await send(...args)}]
   }}}
@@ -72,7 +85,8 @@ test('模拟扩展点击与真实 Python 接收端联调', {timeout:10000},async
       {id:'0_a',name:'示例组',content:'000001|,33|',num:1},
       {id:'1_b',name:'动态示例'}]}},
     {data:{codes:[{code:'ABC',market:'17'}]}}]
-  await run({url,id:1},docs,async()=>({ok:true,json:async()=>replies.shift()}))
+  await assert.rejects(run({url,id:1},docs,()=>assert.fail('禁止查询'),'0'.repeat(32)),/pairing/)
+  await run({url,id:1},docs,async()=>({ok:true,json:async()=>replies.shift()}),pairing)
   assert.equal((await end)[0],0)
   assert.match(output,/返回 2 个分组/)
   assert.match(output,/示例组.*000001/)
