@@ -239,35 +239,30 @@ def read(http):
         raise QueryError(f"{stage}数据格式异常，无法确认清单") from None
 
 
-def export(path, result, *, anonymous=False, joined=None, names=None):
-    """joined 和 names 以代码和市场编号为键，未提供时不输出对应的列。"""
+def export(path, result, *, anonymous=False, columns=()):
+    """columns 为附加列，每项是标题、数字格式和以代码与市场编号为键的取值。"""
     from openpyxl import Workbook
+    from openpyxl.utils import get_column_letter
     book = Workbook()
     author = "" if anonymous else os.getenv("THS_EXPORT_AUTHOR", "").strip()
     book.properties.creator = book.properties.lastModifiedBy = author or "THS Favorite CLI"
     sheet = book.active
     sheet.title = "自选明细"
-    header = ["分组", "股票代码", *([] if names is None else ["股票名称"]), "市场编号",
-              *([] if joined is None else ["加入自选价格", "加入自选日期"]), "备注"]
-    sheet.append(header)
+    sheet.append(["分组", "股票代码", *(title for title, _, _ in columns), "市场编号", "备注"])
     sheet.freeze_panes = "B2"
     for name, items in result:
         for code, market in items or [("", "")]:
-            price, day = (joined or {}).get((code, market), (None, None))
-            row = {"分组": name, "股票代码": code, "股票名称": (names or {}).get((code, market), ""),
-                   "市场编号": market, "加入自选价格": price, "加入自选日期": day,
-                   "备注": "未获取" if items is None else "空组" if not items else ""}
-            sheet.append([row[title] for title in header])
-            for title, cell in zip(header, sheet[sheet.max_row], strict=True):
+            sheet.append([name, code, *(values.get((code, market)) for _, _, values in columns), market,
+                          "未获取" if items is None else "空组" if not items else ""])
+            for cell in sheet[sheet.max_row]:
                 if isinstance(cell.value, str):
                     cell.data_type = "s"
-                elif title == "加入自选价格":
-                    cell.number_format = "0.00#"
-                elif title == "加入自选日期":
-                    cell.number_format = "yyyy-mm-dd"
+            for number, (_, style, _) in enumerate(columns, 3):
+                if style:
+                    sheet.cell(sheet.max_row, number).number_format = style
     sheet.auto_filter.ref = sheet.dimensions
-    for col in "ABCDEFG"[:len(header)]:
-        sheet.column_dimensions[col].width = 24
+    for number in range(1, sheet.max_column + 1):
+        sheet.column_dimensions[get_column_letter(number)].width = 24
     buf = BytesIO()
     book.save(buf)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -351,8 +346,9 @@ def main():
     parser.add_argument("--anonymous", action="store_true", help="导出时忽略自定义作者，使用工具名")
     parser.add_argument("--xlsx", type=Path, help="导出到新的 Excel 文件")
     args = parser.parse_args()
-    if args.xlsx and (args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists()):
-        parser.error("请指定不存在的 .xlsx 文件")
+    if args.xlsx and (args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists()
+                      or not args.xlsx.parent.is_dir()):
+        parser.error("请指定已有目录中不存在的 .xlsx 文件")
     for key in ("DEBUG", "PWDEBUG", "NODE_DEBUG", "NODE_OPTIONS", "SSLKEYLOGFILE",
                 "PLAYWRIGHT_NODEJS_PATH", "NODE_TLS_REJECT_UNAUTHORIZED"):
         os.environ.pop(key, None)

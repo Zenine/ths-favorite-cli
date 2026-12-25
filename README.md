@@ -25,7 +25,8 @@ ths-readonly --help
 | 查看自选股与分组 | `ths-readonly --details` | Chrome，在独立窗口登录 |
 | 导出表格 | `ths-readonly --anonymous --xlsx watchlist.xlsx` | 新的文件名，分享前检查作者和自选明细 |
 | 核对手机上的自建组 | `ths groups list` | 同花顺普通账号，无需 Chrome |
-| 查看成员、名称、加入自选的价格和日期 | `ths groups list --details` | 同上 |
+| 查看成员、名称、现价和加入以来涨跌幅 | `ths groups list --details` | 同上 |
+| 对比选股清单和手机分组 | `ths groups diff 观察一.txt` | 同上 |
 | 用账号导出表格 | `ths groups list --xlsx watchlist.xlsx` | 同上，新的文件名 |
 | 检查分组压缩包 | `ths groups preflight watchlist.zip` | 访问登录公钥接口，无需账号 |
 

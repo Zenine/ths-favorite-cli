@@ -55,7 +55,24 @@ def bounded(response, limit=4_000_000):
         response.close()
 
 
-def load(path):
+def parse_codes(raw):
+    codes = raw.decode("utf-8-sig").splitlines()
+    check(codes, "清单为空")
+    for code in codes:
+        market(code)
+    check(len(set(codes)) == len(codes), "有重复代码")
+    return codes
+
+
+def load_lists(path, group):
+    """读取对比用的清单。压缩包中不同分组可以包含同一只股票。"""
+    if path.suffix.lower() != ".txt":
+        return load(path, shared=True)
+    check(path.stat().st_size < 65536, "清单超过 64 KiB")
+    return {group or path.stem: parse_codes(path.read_bytes())}
+
+
+def load(path, *, shared=False):
     check(Path(path).stat().st_size <= MAX_ARCHIVE, "压缩包超过 2 MiB")
     remaining = MAX_TOTAL
     result, seen = {}, set()
@@ -76,12 +93,9 @@ def load(path):
                 raw = src.read(min(65536, remaining + 1))
                 check(len(raw) == entry.file_size and not src.read(1), "清单大小异常")
             remaining -= len(raw)
-            codes = raw.decode("utf-8-sig").splitlines()
-            check(codes, "清单为空")
-            for c in codes:
-                market(c)
-                check(c not in seen, "有重复代码")
-                seen.add(c)
+            codes = parse_codes(raw)
+            check(shared or seen.isdisjoint(codes), "有重复代码")
+            seen.update(codes)
             result[name] = codes
     check(result, "没有可导入的清单")
     return result
@@ -146,21 +160,31 @@ def parse_joined(raw):
         raise Stop("加入记录格式异常") from None
 
 
-def parse_names(raw, market_id):
+def parse_price(text):
+    """停牌、退市或无报价时返回 None。"""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def parse_quotes(raw, market_id):
+    """返回名称和现价，现价缺失时为 None。"""
     try:
         text = re.fullmatch(r"multimarketreal\((.*)\)\s*", raw.decode("utf-8"), re.DOTALL)[1]
         rows = json.loads(text)[market_id].items()
         return {
-            (code, market_id): row["name"].strip()
+            (code, market_id): (row["name"].strip(), parse_price(row.get("10")))
             for code, row in rows
             if isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"].strip()
         }
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise Stop("名称响应格式异常") from None
+        raise Stop("行情响应格式异常") from None
 
 
-def fetch_names(pairs):
-    """从公开行情接口按市场分批查询名称，不携带登录会话。返回名称和是否全部查询成功。"""
+def fetch_quotes(pairs):
+    """从公开行情接口按市场分批查询名称和现价，不携带登录会话。返回结果和是否全部查询成功。"""
     wanted = {}
     for code, market_id in pairs:
         if re.fullmatch(r"[0-9A-Za-z.]*[0-9A-Za-z]", code) and market_id.isdigit():
@@ -189,7 +213,7 @@ def fetch_names(pairs):
                     if response.status_code == 403:  # 请求过多，继续查询只会延长限制
                         response.close()
                         return result, False
-                    result.update(parse_names(bounded(response), market_id))
+                    result.update(parse_quotes(bounded(response), market_id))
                 except (Stop, requests.RequestException):
                     failed.append((market_id, codes))
             batches = failed
@@ -218,18 +242,76 @@ def xml_item(raw, step):
     return item.attrib
 
 
-def show(result, joined, names):
+class Facts:
+    """按代码和市场编号汇总名称、现价和加入默认自选的记录。"""
+
+    def __init__(self, api, pairs):
+        self.complete = True
+        try:
+            self.joined = api.joined()
+        except Stop:
+            self.joined, self.complete = {}, False
+            print("未获取加入价格和日期", file=sys.stderr)
+        self.quotes, quoted = fetch_quotes(pairs)
+        if not quoted:
+            self.complete = False
+            print("部分名称和现价未获取，请稍后重试", file=sys.stderr)
+
+    def get(self, key):
+        name, now = self.quotes.get(key, (None, None))
+        price, day = self.joined.get(key, (None, None))
+        gain = round(now / price - 1, 6) if now and price and price > 0 else None
+        return name, price, day, now, gain
+
+    def line(self, key):
+        name, price, day, now, gain = self.get(key)
+        cells = (key[0], 8), (key[1], 4), (price, 10), (day, 10), (now, 10)
+        text = " ".join(f"{'-' if value is None else str(value):<{width}}" for value, width in cells)
+        return f"{text} {'-' if gain is None else format(gain, '+.2%'):<9} {name or '-'}"
+
+    def columns(self, keys):
+        titles = [("股票名称", None), ("加入自选价格", "0.00#"), ("加入自选日期", "yyyy-mm-dd"),
+                  ("现价", "0.00#"), ("加入以来涨跌幅", "0.00%")]
+        rows = {key: self.get(key) for key in keys}
+        return [(title, style, {key: row[i] for key, row in rows.items()})
+                for i, (title, style) in enumerate(titles)]
+
+
+def show(result, facts):
     for name, items in result:
         if items is None:
             print(repr(name), "动态组，未查询成员")
             continue
         print(repr(name), len(items))
-        for code, market_id in items:
-            price, day = joined.get((code, market_id), (None, None))
-            print(
-                f"  {code:<8} {market_id:<4} {'-' if price is None else price:<10} "
-                f"{str(day or '-'):<10} {names.get((code, market_id), '-')}"
-            )
+        for key in items:
+            print(" ", facts.line(key))
+
+
+def diff(api, plan):
+    """只读对比清单和手机分组，代码与市场编号都相同才算同一只。返回是否全部对比完成。"""
+    groups = dict(members(api.raw_groups()))
+    wanted = {name: [(code, market(code)) for code in codes] for name, codes in plan.items()}
+    facts = Facts(api, [key for name in plan if groups.get(name, ()) is not None
+                        for key in (*wanted[name], *groups.get(name, ()))])
+    complete = facts.complete
+    for name, new in wanted.items():
+        old = groups.get(name, [])
+        if old is None:
+            print(repr(name), "动态组，无法对比")
+            complete = False
+            continue
+        added = [key for key in new if key not in old]
+        kept = [key for key in old if key in new]
+        removed = [key for key in old if key not in new]
+        if name in groups:
+            print(repr(name), f"清单 {len(new)} 只，分组 {len(old)} 只，"
+                  f"新增 {len(added)}，保留 {len(kept)}，移出 {len(removed)}")
+        else:
+            print(repr(name), f"手机上没有此分组，清单 {len(new)} 只")
+        for sign, keys in ("+", added), ("=", kept), ("-", removed):
+            for key in keys:
+                print(f"  {sign}", facts.line(key))
+    return complete
 
 
 def sync(api, plan, anchor, apply):
@@ -558,40 +640,52 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("module", choices=["groups"])
-    parser.add_argument("command", choices=["preflight", "list", "import", "verify"])
+    parser.add_argument("command", choices=["preflight", "list", "diff", "import", "verify"])
     parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument("--anchor", help="已有的手机分组，导入时必填")
     parser.add_argument("--apply", action="store_true", help="仅允许向新建的分组追加")
     parser.add_argument(
-        "--details", action="store_true", help="list 显示成员、名称、加入自选的价格和日期"
+        "--details", action="store_true", help="list 显示成员、名称、现价和加入自选的记录"
     )
     parser.add_argument("--xlsx", type=Path, help="list 导出到新的 Excel 文件")
     parser.add_argument("--anonymous", action="store_true", help="导出时忽略自定义作者")
+    parser.add_argument("--group", help="diff 使用文本清单时指定手机分组名，默认用文件名")
     args = parser.parse_args(argv)
     full = args.details or args.xlsx
     if (full or args.anonymous) and (args.command != "list" or args.anchor):
         parser.error("明细和导出仅用于不带 --anchor 的 list")
-    if args.xlsx and (args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists()):
-        parser.error("请指定不存在的 .xlsx 文件")
+    if args.xlsx and (
+        args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists() or not args.xlsx.parent.is_dir()
+    ):
+        parser.error("请指定已有目录中不存在的 .xlsx 文件")
+    if args.command == "diff" and (not args.archive or args.anchor):
+        parser.error("diff 需要清单文件，不使用 --anchor")
+    if args.group and (args.command != "diff" or args.archive.suffix.lower() != ".txt"):
+        parser.error("--group 仅用于 diff 的文本清单")
     if args.apply and args.command != "import":
         parser.error("仅 import 支持 --apply")
     if args.command in ("import", "verify") and not (args.archive and args.anchor):
         parser.error("请指定分组压缩包及 --anchor 旧组名称")
     os.environ.pop("SSLKEYLOGFILE", None)
+    account = os.environ.pop("THS_USERNAME", "")
+    password = os.environ.pop("THS_PASSWORD", "")
     api = Client()
     try:
-        plan = load(args.archive) if args.archive else {}
-        for name, codes in plan.items():
-            print(name, len(codes), "条", flush=True)
+        if args.command == "diff":
+            plan = load_lists(args.archive, args.group)
+        else:
+            plan = load(args.archive) if args.archive else {}
+            for name, codes in plan.items():
+                print(name, len(codes), "条", flush=True)
         key = api.key()
         if args.command == "preflight":
             print("登录公钥已验证格式，未登录，未写入")
             return 0
-        account = os.environ.pop("THS_USERNAME", "")
-        password = os.environ.pop("THS_PASSWORD", "")
         check(account and password, "缺少本机同花顺账号配置")
         api.login(key, account, password)
         del password, account
+        if args.command == "diff":
+            return int(not diff(api, plan))
         if args.command == "list":
             raw = api.raw_groups()
             _, groups = decode(raw)
@@ -617,24 +711,17 @@ def main(argv=None):
                     print(repr(name), "动态组，未查询成员" if dynamic else len(items))
                 return int(not groups)
             result = [("我的自选", stocks), *members(raw)]
-            complete = groups and all(items is not None for _, items in result)
-            try:
-                joined = api.joined()
-            except Stop:
-                joined, complete = {}, False
-                print("未获取加入价格和日期", file=sys.stderr)
-            names, named = fetch_names([x for _, items in result for x in items or []])
-            if not named:
-                complete = False
-                print("部分股票名称未获取，请稍后重试", file=sys.stderr)
+            keys = [key for _, items in result for key in items or []]
+            facts = Facts(api, keys)
             if args.details:
-                show(result, joined, names)
+                show(result, facts)
             if args.xlsx:
                 from ths import export
 
-                export(args.xlsx, result, anonymous=args.anonymous, joined=joined, names=names)
+                export(args.xlsx, result, anonymous=args.anonymous, columns=facts.columns(keys))
                 print("已导出 Excel")
-            return int(not complete)
+            complete = groups and all(items is not None for _, items in result)
+            return int(not (complete and facts.complete))
         state = sync(api, plan, args.anchor, args.apply)
         if args.command == "verify" or args.apply:
             check(

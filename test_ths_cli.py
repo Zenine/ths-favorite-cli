@@ -139,7 +139,7 @@ class MainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch("ths.login") as login:
             used = Path(folder) / "used.xlsx"
             used.touch()
-            for path in (used, Path(folder) / "out.csv"):
+            for path in (used, Path(folder) / "out.csv", Path(folder) / "absent" / "out.xlsx"):
                 with self.subTest(path=path), self.assertRaises(SystemExit) as stop:
                     run_main("--xlsx", str(path))
                 self.assertEqual(stop.exception.code, 2)

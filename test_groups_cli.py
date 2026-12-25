@@ -75,6 +75,7 @@ class FakeService:
         self.markets = {}
         self.joined = [{"C": "600000", "M": "17", "P": "9.87", "T": "20260102"}]
         self.names = {"600000": "浦发银行", "000001": "平安银行", "510300": "沪深300ETF"}
+        self.prices = {"600000": "10.857"}
         self.log, self.faults, self.counts = [], {}, {}
 
     def paths(self):
@@ -124,7 +125,7 @@ class FakeService:
         if path.startswith(NAMES):
             assert not cookies, "名称查询不得携带登录会话"
             market, codes = path.removeprefix(NAMES).removesuffix("/10").split("/")
-            found = {c: {"10": "1.00", "name": self.names[c]} for c in codes.split("_") if c in self.names}
+            found = {c: {"10": self.prices.get(c, ""), "name": self.names[c]} for c in codes.split("_") if c in self.names}
             return 200, f"multimarketreal({dumps({market: found})})".encode(), {}
         if "userid=42" not in cookies:
             return self.json(status_code=401, errorCode=-1)
@@ -234,8 +235,7 @@ class CommandTests(unittest.TestCase):
         env = {"THS_USERNAME": account, "THS_PASSWORD": password}
         with patch.dict(os.environ, env), redirect_stdout(out), redirect_stderr(err):
             code = g.main(["groups", *args])
-            self.assertFalse({"THS_USERNAME", "THS_PASSWORD"} & set(os.environ)
-                             if args[0] != "preflight" else set())
+            self.assertFalse({"THS_USERNAME", "THS_PASSWORD"} & set(os.environ))
         self.output = out.getvalue() + err.getvalue()
         for secret in (ACCOUNT, PASSWORD, "session", "signed"):
             self.assertNotIn(secret, self.output)
@@ -268,10 +268,10 @@ class CommandTests(unittest.TestCase):
         lines = [line.split() for line in self.output.splitlines()]
         start = lines.index(["'我的自选'", "2"])
         self.assertEqual(lines[start:], [
-            ["'我的自选'", "2"], ["510300", "20", "-", "-", "沪深300ETF"],
-            ["600000", "17", "9.87", "2026-01-02", "浦发银行"],
-            ["'旧组'", "2"], ["600000", "17", "9.87", "2026-01-02", "浦发银行"],
-            ["000001", "33", "-", "-", "平安银行"],
+            ["'我的自选'", "2"], ["510300", "20", "-", "-", "-", "-", "沪深300ETF"],
+            ["600000", "17", "9.87", "2026-01-02", "10.857", "+10.00%", "浦发银行"],
+            ["'旧组'", "2"], ["600000", "17", "9.87", "2026-01-02", "10.857", "+10.00%", "浦发银行"],
+            ["000001", "33", "-", "-", "-", "-", "平安银行"],
             ["'空组'", "0"]])
         self.assertFalse(self.service.writes())
 
@@ -318,7 +318,7 @@ class CommandTests(unittest.TestCase):
         self.pause.assert_called_once()
         self.service.faults = {(second, 3): 502, (second, 4): 502}
         self.assertEqual(self.run_cli("list", "--details"), 1)
-        self.assertIn("部分股票名称未获取", self.output)
+        self.assertIn("部分名称和现价未获取", self.output)
         self.assertRegex(self.output, r"600000 .*浦发银行")
 
     def test_names_stop_when_rate_limited(self):
@@ -338,9 +338,9 @@ class CommandTests(unittest.TestCase):
     def test_names_reject_unexpected_reply(self):
         for raw in (b"", b"<html>", b"multimarketreal([])", b'multimarketreal({"17":[]})', b"multimarketreal({)"):
             with self.subTest(raw=raw), self.assertRaises(g.Stop):
-                g.parse_names(raw, "17")
-        raw = b'multimarketreal({"17":{"1":{"name":" A B "},"2":{"name":""},"3":{},"4":null}})'
-        self.assertEqual(g.parse_names(raw, "17"), {("1", "17"): "A B"})
+                g.parse_quotes(raw, "17")
+        raw = b'multimarketreal({"17":{"1":{"name":" A B "},"2":{"name":""},"3":{},"4":null,"5":{"name":"C","10":"8.50"}}})'
+        self.assertEqual(g.parse_quotes(raw, "17"), {("1", "17"): ("A B", None), ("5", "17"): ("C", 8.5)})
 
     def test_plain_list_does_not_query_names(self):
         self.run_cli("list")
@@ -358,26 +358,89 @@ class CommandTests(unittest.TestCase):
         rows = list(book.active.iter_rows(values_only=True))
         day = datetime(2026, 1, 2)
         self.assertEqual(rows, [
-            ("分组", "股票代码", "股票名称", "市场编号", "加入自选价格", "加入自选日期", "备注"),
-            ("我的自选", "600000", "浦发银行", "17", 9.87, day, None),
-            ("旧组", "600000", "浦发银行", "17", 9.87, day, None),
-            ("动态组", None, None, None, None, None, "未获取"),
-            ("空组", None, None, None, None, None, "空组"),
-            ("=1+1", "000001", "=名称", "33", None, None, None)])
-        self.assertEqual(book.active["C6"].data_type, "s")
-        self.assertEqual((book.active["E2"].number_format, book.active["F2"].number_format),
-                         ("0.00#", "yyyy-mm-dd"))
-        self.assertEqual(book.active["A6"].data_type, "s")
+            ("分组", "股票代码", "股票名称", "加入自选价格", "加入自选日期", "现价", "加入以来涨跌幅",
+             "市场编号", "备注"),
+            ("我的自选", "600000", "浦发银行", 9.87, day, 10.857, 0.1, "17", None),
+            ("旧组", "600000", "浦发银行", 9.87, day, 10.857, 0.1, "17", None),
+            ("动态组", *[None] * 7, "未获取"), ("空组", *[None] * 7, "空组"),
+            ("=1+1", "000001", "=名称", None, None, None, None, "33", None)])
+        self.assertEqual((book.active["A6"].data_type, book.active["C6"].data_type), ("s", "s"))
+        self.assertEqual([book.active[c + "2"].number_format for c in "DEFG"],
+                         ["0.00#", "yyyy-mm-dd", "0.00#", "0.00%"])
+        self.assertEqual(book.active.column_dimensions["I"].width, 24)
         self.assertEqual(book.properties.creator, "THS Favorite CLI")
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_export_path_checked_before_login(self):
         used = self.folder / "used.xlsx"
         used.write_bytes(b"keep")
-        for path in (used, self.folder / "out.csv"):
+        for path in (used, self.folder / "out.csv", self.folder / "absent" / "out.xlsx"):
             with self.subTest(path=path), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 g.main(["groups", "list", "--xlsx", str(path)])
         self.assertEqual(used.read_bytes(), b"keep")
+        self.assertFalse(self.service.log)
+
+    def test_unusable_prices_leave_gain_empty(self):
+        self.service.groups.pop()
+        for now, joined in [("", "9.87"), ("0.00", "9.87"), ("--", "9.87"), ("NaN", "9.87"), ("9.00", "0")]:
+            with self.subTest(now=now, joined=joined):
+                self.service.prices["600000"] = now
+                self.service.joined[0]["P"] = joined
+                self.assertEqual(self.run_cli("list", "--details"), 0)
+                self.assertRegex(self.output, r"600000 .* - +浦发银行")
+
+    def diff_lines(self, *args):
+        code = self.run_cli("diff", *args)
+        lines = [line.split() for line in self.output.splitlines()]
+        return code, [line for line in lines if line and line[0] in "+=-"]
+
+    def test_diff_text_file(self):
+        self.service.groups[0][2] = ["600001", "600000"]
+        path = self.folder / "旧组.txt"
+        path.write_text("000001\n600000\n", "utf-8")
+        code, lines = self.diff_lines(str(path))
+        self.assertEqual(code, 0)
+        self.assertIn("'旧组' 清单 2 只，分组 2 只，新增 1，保留 1，移出 1", self.output)
+        self.assertEqual([line[:3] for line in lines],
+                         [["+", "000001", "33"], ["=", "600000", "17"], ["-", "600001", "17"]])
+        self.assertEqual(lines[1][3:], ["9.87", "2026-01-02", "10.857", "+10.00%", "浦发银行"])
+        self.assertFalse(self.service.writes())
+        path = path.rename(self.folder / "任意 名称.TXT")
+        self.assertEqual(self.diff_lines(str(path), "--group", "旧组"), (0, lines))
+
+    def test_diff_archive_allows_shared_codes(self):
+        path = self.archive({"旧组.txt": "600000", "没有的组.txt": "600000\n000001"}, "shared.zip")
+        code, lines = self.diff_lines(path)
+        self.assertEqual(code, 0)
+        self.assertIn("'没有的组' 手机上没有此分组，清单 2 只", self.output)
+        self.assertEqual([line[:2] for line in lines],
+                         [["=", "600000"], ["+", "600000"], ["+", "000001"]])
+        self.assertEqual(self.run_cli("preflight", path), 2)
+
+    def test_diff_compares_market(self):
+        reply = self.service.reply
+
+        def other_market(path, form, cookies):
+            code, body, headers = reply(path, form, cookies)
+            return code, body.replace(b"600000|,17|", b"600000|,20|") if path == QUERY else body, headers
+
+        self.service.reply = other_market
+        code, lines = self.diff_lines(self.archive({"旧组.txt": "600000"}, "market.zip"))
+        self.assertEqual([line[:3] for line in lines], [["+", "600000", "17"], ["-", "600000", "20"]])
+
+    def test_diff_dynamic_group_is_incomplete(self):
+        code, lines = self.diff_lines(self.archive({"动态组.txt": "600000"}, "dynamic.zip"))
+        self.assertEqual((code, lines), (1, []))
+        self.assertIn("'动态组' 动态组，无法对比", self.output)
+
+    def test_diff_rejects_bad_text_before_network(self):
+        for number, raw in enumerate((b"", b"600000\n600000", b"600000.SH", "代码".encode("gbk"),
+                                      b"600000\n" * 10000)):
+            with self.subTest(raw=raw[:20]):
+                path = self.folder / f"bad{number}.txt"
+                path.write_bytes(raw)
+                self.assertEqual(self.run_cli("diff", str(path)), 2)
+        self.assertEqual(self.run_cli("diff", str(self.folder / "absent.txt")), 2)
         self.assertFalse(self.service.log)
 
     def test_list_empty_groups(self):
@@ -481,7 +544,9 @@ class CommandTests(unittest.TestCase):
 
     def test_invalid_arguments(self):
         for args in (["list", "--apply"], ["import", self.zip], ["import", "--anchor", "旧组"],
-                     ["verify", self.zip], ["delete"], ["verify", self.zip, "--anchor", "旧组", "--details"],
+                     ["verify", self.zip], ["delete"], ["diff"], ["diff", self.zip, "--group", "旧组"],
+                     ["diff", self.zip, "--apply"], ["diff", self.zip, "--anchor", "旧组"],
+                     ["diff", self.zip, "--xlsx", "out.xlsx"], ["list", "--group", "旧组"], ["verify", self.zip, "--anchor", "旧组", "--details"],
                      ["list", "--anchor", "旧组", "--xlsx", "out.xlsx"], ["preflight", self.zip, "--anonymous"],
                       ["verify", self.zip, "--anchor", "旧组", "--apply"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), \
