@@ -48,7 +48,7 @@ test('仅允许指定域和必要权限',()=>{
   assert.match(require('node:fs').readFileSync('chrome/popup.html','utf8'), /src="worker.js"/)
 })
 test('模拟扩展点击与真实 Python 接收端联调', {timeout:10000},async t=>{
-  const child=spawn('python3',['-B','ths.py','--chrome-auto','--details'])
+  const child=spawn(process.env.PYTHON||'python3',['-B','ths.py','--chrome-auto','--details'])
   t.after(()=>{if (child.exitCode===null) child.kill()})
   const end=once(child,'close')
   let output=''
@@ -91,4 +91,43 @@ test('模拟扩展点击与真实 Python 接收端联调', {timeout:10000},async
   assert.match(output,/返回 2 个分组/)
   assert.match(output,/示例组.*000001/)
   assert.match(output,/动态示例.*ABC/)
+})
+
+test('动态组失败时保留其余数据，由命令行标记不完整',async()=>{
+  const replies=[{errorCode:0,result:[]},
+    {status_code:0,data:{ids:'1_a,1_b',group_list:[{id:'1_a',name:'甲'},{id:'1_b',name:'乙'}]}}]
+  const out=await collect(async url=>{
+    if(!url.includes('dynamicplate')) return {ok:true,json:async()=>replies.shift()}
+    if(new URL(url).searchParams.get('query')==='甲') return {ok:false}
+    return {ok:true,json:async()=>({data:{codes:[{code:'1',market:33}]}})}
+  })
+  assert.deepEqual(Object.keys(out.dynamic),['乙'])
+  assert.equal(out.groups.data.group_list.length,2)
+})
+test('弹窗提交后清空配对码并给出可读提示',async()=>{
+  const vm=require('node:vm')
+  const source=require('node:fs').readFileSync('chrome/worker.js','utf8')
+  const code='0'.repeat(32)
+  const local='http://127.0.0.1:56789/ths-readonly'
+  const cases=[
+    ['https://example.com/',[],/请打开终端显示的本机地址/],
+    [local,[{result:'f'.repeat(64),documentId:'d'}],/配对失败，未查询自选/],
+    [local,null,/读取失败/]
+  ]
+  for(const [url,doc,expected] of cases){
+    const nodes={button:{},output:{},input:{value:` ${code} `},
+      form:{addEventListener:(name,fn)=>{assert.equal(name,'submit');nodes.submit=fn}}}
+    vm.runInNewContext(source,{
+      document:{querySelector:name=>nodes[name]},crypto,TextEncoder,Uint8Array,
+      fetch:()=>assert.fail('配对成功前禁止查询'),
+      chrome:{tabs:{query:async()=>[{id:1,url}]},
+        scripting:{executeScript:async()=>{if(!doc) throw Error('denied');return doc}}}
+    })
+    const done=nodes.submit({preventDefault(){}})
+    assert.equal(nodes.input.value,'')
+    assert.equal(nodes.button.disabled,true)
+    await done
+    assert.equal(nodes.button.disabled,false)
+    assert.match(nodes.output.textContent,expected)
+  }
 })

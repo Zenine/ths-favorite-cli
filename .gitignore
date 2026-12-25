@@ -19,3 +19,8 @@
 !docs/images/*.svg
 !docs/images/*.png
 !chrome/popup.html
+!test_groups_cli.py
+!test_ths_cli.py
+!docs/archive/
+!docs/archive/reviews/
+!docs/archive/reviews/*.md

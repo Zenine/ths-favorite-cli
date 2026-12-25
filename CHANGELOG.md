@@ -1,5 +1,18 @@
 # 更新记录
 
+## 未发布
+
+- 新增 groups.py 的 list --details 和 --xlsx，输出成员及加入自选的价格和日期。
+- 为 groups.py 的明细和导出增加股票名称，按市场分批查询，遇限流即停止。
+- 调整 groups.py 的 list 输出，将动态组标为未查询成员，不再显示为 0 只。
+- 修复 ths.py 在首页脚本就绪前点击登录无效的问题，停在首页时自动补点。
+- 修复 groups.py 无法解析真实分组下载数据的问题，跳过已删除分组和非分组记录。
+- 新增 test_groups_cli.py 和 test_ths_cli.py，用本机假服务端走通全部命令。
+- 补充 test_chrome.cjs 的弹窗提示和动态组失败测试，支持指定 Python 解释器。
+- 调整 Makefile 优先使用 .venv，新增 AGENTS.md 规定提交前通过全部测试。
+- 用真实账号验证 groups.py 的新建分组、重复导入和冲突拦截，更新 TODO.md，在 docs/archive/reviews 归档接口覆盖核对记录。
+- 在 docs/archive/reviews 归档扩展方向，记录新接口实测结果和建议顺序。
+
 ## 0.1.1 · 2026-12-25
 
 - 改用请求体传递 groups.py 登录参数，限制认证响应、清单解压和接口读取大小。

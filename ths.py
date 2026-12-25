@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """同花顺自选股只读查询。"""
 import argparse
+import contextlib
 import hashlib
 import html
 import json
@@ -238,23 +239,34 @@ def read(http):
         raise QueryError(f"{stage}数据格式异常，无法确认清单") from None
 
 
-def export(path, result, *, anonymous=False):
+def export(path, result, *, anonymous=False, joined=None, names=None):
+    """joined 和 names 以代码和市场编号为键，未提供时不输出对应的列。"""
     from openpyxl import Workbook
     book = Workbook()
     author = "" if anonymous else os.getenv("THS_EXPORT_AUTHOR", "").strip()
     book.properties.creator = book.properties.lastModifiedBy = author or "THS Favorite CLI"
     sheet = book.active
     sheet.title = "自选明细"
-    sheet.append(["分组", "股票代码", "市场编号", "备注"])
+    header = ["分组", "股票代码", *([] if names is None else ["股票名称"]), "市场编号",
+              *([] if joined is None else ["加入自选价格", "加入自选日期"]), "备注"]
+    sheet.append(header)
     sheet.freeze_panes = "B2"
     for name, items in result:
         for code, market in items or [("", "")]:
-            sheet.append([name, code, market, "未获取" if items is None else
-                          "空组" if not items else ""])
-            for cell in sheet[sheet.max_row]:
-                cell.data_type = "s"
+            price, day = (joined or {}).get((code, market), (None, None))
+            row = {"分组": name, "股票代码": code, "股票名称": (names or {}).get((code, market), ""),
+                   "市场编号": market, "加入自选价格": price, "加入自选日期": day,
+                   "备注": "未获取" if items is None else "空组" if not items else ""}
+            sheet.append([row[title] for title in header])
+            for title, cell in zip(header, sheet[sheet.max_row], strict=True):
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+                elif title == "加入自选价格":
+                    cell.number_format = "0.00#"
+                elif title == "加入自选日期":
+                    cell.number_format = "yyyy-mm-dd"
     sheet.auto_filter.ref = sheet.dimensions
-    for col in "ABCD":
+    for col in "ABCDEFG"[:len(header)]:
         sheet.column_dimensions[col].width = 24
     buf = BytesIO()
     book.save(buf)
@@ -266,12 +278,17 @@ def export(path, result, *, anonymous=False):
 def open_login(page):
     """只检查登录组件是否出现，不读取输入内容。"""
     from playwright.sync_api import Error
-    page.get_by_role("button", name="登录", exact=True).click(timeout=8000)
+    button = page.get_by_role("button", name="登录", exact=True)
+    button.click(timeout=8000)
     controls = ('input[type=password]:visible, input[type=tel]:visible, '
                 'input[placeholder*=手机]:visible, input[placeholder*=账号]:visible, '
                 'input[placeholder*=验证码]:visible, img[alt*=二维码]:visible')
     denied = re.compile(r"Nginx forbidden|403 Forbidden|拒绝访问", re.IGNORECASE)
-    for _ in range(40):
+    for attempt in range(40):
+        # 首页脚本就绪前点击无效，仍停在首页时每隔两秒补点一次。
+        if attempt and attempt % 8 == 0 and page.url == HOME and len(page.context.pages) == 1:
+            with contextlib.suppress(Error):
+                button.click(timeout=2000)
         ready = False
         for window in page.context.pages:
             for frame in window.frames:

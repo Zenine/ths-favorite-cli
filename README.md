@@ -25,6 +25,8 @@ ths-readonly --help
 | 查看自选股与分组 | `ths-readonly --details` | Chrome，在独立窗口登录 |
 | 导出表格 | `ths-readonly --anonymous --xlsx watchlist.xlsx` | 新的文件名，分享前检查作者和自选明细 |
 | 核对手机上的自建组 | `ths groups list` | 同花顺普通账号，无需 Chrome |
+| 查看成员、名称、加入自选的价格和日期 | `ths groups list --details` | 同上 |
+| 用账号导出表格 | `ths groups list --xlsx watchlist.xlsx` | 同上，新的文件名 |
 | 检查分组压缩包 | `ths groups preflight watchlist.zip` | 访问登录公钥接口，无需账号 |
 
 ## 第一次导入
@@ -58,7 +60,7 @@ ths groups verify watchlist.zip --anchor "已有组名"
 
 ## 开发与验证
 
-在已安装项目的虚拟环境中运行 `make verify`，另需 Make 和 Node.js 22。测试使用模拟数据和本机回环地址，不访问真实账号。Chrome 扩展需要在弹窗输入本次终端配对码，仍为实验功能，安装 Python 包不会加载扩展。参见[验证范围](TODO.md)和[安全说明](SECURITY.md)。
+在仓库根目录运行 `make verify`，**提交前必须全部通过**。该命令优先使用 `.venv`，另需 Make 和 Node.js 22。测试使用模拟数据和本机回环地址，不访问真实账号。Chrome 扩展需要在弹窗输入本次终端配对码，仍为实验功能，安装 Python 包不会加载扩展。参见[验证范围](TODO.md)和[安全说明](SECURITY.md)。
 
 ## 来源与许可
 

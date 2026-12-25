@@ -167,7 +167,7 @@ class StorageTests(unittest.TestCase):
             return bytes([tag, len(data)]) + data
 
         content = field(10, b"5rWL6K+V") + field(26, b"000001,33")
-        raw = bytes([8, 1, 16, 3]) + field(26, field(26, content))
+        raw = bytes([8, 1, 16, 3]) + field(26, field(10, b"\x08\x24") + field(26, content))
         api.http.post.return_value = Mock(
             status_code=200, iter_content=Mock(return_value=[raw])
         )

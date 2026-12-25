@@ -4,9 +4,11 @@
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import sys
+import time
 import zipfile
 from collections import Counter
 from datetime import datetime, timedelta
@@ -112,6 +114,124 @@ def decode(obj):
     return str(body["version"]), groups
 
 
+def members(obj):
+    """按接口顺序返回组名和成员，动态组成员不在此接口中，记为 None。"""
+    decode(obj)
+    result = []
+    for row in obj["data"]["group_list"]:
+        if str(row["id"]).startswith("1_"):
+            result.append((row["name"], None))
+            continue
+        codes, _, markets = (row.get("content") or "").partition(",")
+        codes, markets = ([x for x in part.split("|") if x] for part in (codes, markets))
+        check(len(codes) == len(markets), "分组成员与市场编号数量不一致")
+        result.append((row["name"], list(zip(codes, markets, strict=True))))
+    return result
+
+
+def parse_joined(raw):
+    """解析加入默认自选时的价格和日期，缺失的单项记为 None。"""
+    try:
+        text = xml_item(raw, "查询加入记录")["selfstock_detail"]
+        rows = json.loads(base64.b64decode(text, validate=True)) if text else []
+        check(isinstance(rows, list))
+        result = {}
+        for row in rows:
+            price = float(row["P"]) if row["P"] else None
+            check(price is None or math.isfinite(price))
+            day = datetime.strptime(row["T"], "%Y%m%d").date() if row["T"] else None  # noqa: DTZ007
+            result[str(row["C"]), str(row["M"])] = price, day
+        return result
+    except (ValueError, KeyError, TypeError):
+        raise Stop("加入记录格式异常") from None
+
+
+def parse_names(raw, market_id):
+    try:
+        text = re.fullmatch(r"multimarketreal\((.*)\)\s*", raw.decode("utf-8"), re.DOTALL)[1]
+        rows = json.loads(text)[market_id].items()
+        return {
+            (code, market_id): row["name"].strip()
+            for code, row in rows
+            if isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"].strip()
+        }
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Stop("名称响应格式异常") from None
+
+
+def fetch_names(pairs):
+    """从公开行情接口按市场分批查询名称，不携带登录会话。返回名称和是否全部查询成功。"""
+    wanted = {}
+    for code, market_id in pairs:
+        if re.fullmatch(r"[0-9A-Za-z.]*[0-9A-Za-z]", code) and market_id.isdigit():
+            wanted.setdefault(market_id, {})[code] = None
+    batches = [
+        (market_id, list(codes)[i : i + 100])
+        for market_id, codes in wanted.items()
+        for i in range(0, len(codes), 100)
+    ]
+    result = {}
+    with requests.Session() as http:
+        http.trust_env = False
+        for attempt in range(2):  # 接口偶发 502，失败的批次只重试一轮
+            if attempt:
+                time.sleep(1)
+            failed = []
+            for market_id, codes in batches:
+                try:
+                    response = http.get(
+                        f"https://d.10jqka.com.cn/multimarketreal/{market_id}/{'_'.join(codes)}/10",
+                        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.10jqka.com.cn/"},
+                        allow_redirects=False,
+                        timeout=5,
+                        stream=True,
+                    )
+                    if response.status_code == 403:  # 请求过多，继续查询只会延长限制
+                        response.close()
+                        return result, False
+                    result.update(parse_names(bounded(response), market_id))
+                except (Stop, requests.RequestException):
+                    failed.append((market_id, codes))
+            batches = failed
+            if not batches:
+                break
+    return result, not batches
+
+
+def xml_item(raw, step):
+    try:
+        if re.match(
+            rb"""<\?xml[^>]*encoding=["']gb(?:2312|k|18030)["']""",
+            raw,
+            re.IGNORECASE,
+        ):
+            raw = raw.decode("gb18030")
+        root = ET.fromstring(raw, forbid_dtd=True)
+    except (DefusedXmlException, ET.ParseError, ValueError):
+        raise Stop("认证响应格式异常") from None
+    ret = root.find("ret")
+    item = root.find("item")
+    check(
+        ret is not None and ret.get("code") == "0" and item is not None,
+        step + "未通过，未重试",
+    )
+    return item.attrib
+
+
+def show(result, joined, names):
+    for name, items in result:
+        if items is None:
+            print(repr(name), "动态组，未查询成员")
+            continue
+        print(repr(name), len(items))
+        for code, market_id in items:
+            price, day = joined.get((code, market_id), (None, None))
+            print(
+                f"  {code:<8} {market_id:<4} {'-' if price is None else price:<10} "
+                f"{str(day or '-'):<10} {names.get((code, market_id), '-')}"
+            )
+
+
 def sync(api, plan, anchor, apply):
     version, state = api.groups()
     check(
@@ -180,7 +300,7 @@ class Client:
         self.http = requests.Session()
         self.http.trust_env = False
 
-    def request(self, action, data):
+    def send(self, action, data):
         routes = {
             "groups": (
                 "GET",
@@ -189,6 +309,10 @@ class Client:
             "stocks": (
                 "GET",
                 "https://t.10jqka.com.cn/newcircle/group/getSelfStockWithMarket/",
+            ),
+            "joined": (
+                "GET",
+                "https://ugc.10jqka.com.cn/selfstock_detail",
             ),
             "new": (
                 "POST",
@@ -211,20 +335,34 @@ class Client:
             stream=True,
             **kwargs,
         )
-        raw = bounded(r)
-        obj = json.loads(raw)
+        return bounded(r)
+
+    def request(self, action, data):
+        obj = json.loads(self.send(action, data))
         check(isinstance(obj, dict))
-        if method == "POST":
+        if action in ("new", "add"):
             check(obj.get("status_code") == 0, "服务端未确认写入，请先回读")
         return obj
 
-    def groups(self):
-        return decode(self.request("groups", {"from": "sjcg_gphone", "types": "0,1"}))
+    def raw_groups(self):
+        return self.request("groups", {"from": "sjcg_gphone", "types": "0,1"})
 
-    def stocks(self):
+    def groups(self):
+        return decode(self.raw_groups())
+
+    def stock_list(self):
         obj = self.request("stocks", {})
         check(obj.get("errorCode") == 0 and isinstance(obj.get("result"), list))
-        return {(str(s["code"]), str(s["marketid"])) for s in obj["result"]}
+        return [(str(s["code"]), str(s["marketid"])) for s in obj["result"]]
+
+    def stocks(self):
+        return set(self.stock_list())
+
+    def joined(self):
+        try:
+            return parse_joined(self.send("joined", {"reqtype": "download", "app_flag": "0E"}))
+        except requests.RequestException:
+            raise Stop("查询加入记录连接失败") from None
 
     def create(self, name, version):
         self.request(
@@ -256,23 +394,7 @@ class Client:
 
     def auth(self, step, params):
         _, raw = self._post_login("https://auth.10jqka.com.cn/verify2", params, step)
-        try:
-            if re.match(
-                rb"""<\?xml[^>]*encoding=["']gb(?:2312|k|18030)["']""",
-                raw,
-                re.IGNORECASE,
-            ):
-                raw = raw.decode("gb18030")
-            root = ET.fromstring(raw, forbid_dtd=True)
-        except (DefusedXmlException, ET.ParseError, ValueError):
-            raise Stop("认证响应格式异常") from None
-        ret = root.find("ret")
-        item = root.find("item")
-        check(
-            ret is not None and ret.get("code") == "0" and item is not None,
-            step + "未通过，未重试",
-        )
-        return item.attrib
+        return xml_item(raw, step)
 
     def key(self):
         data = self.auth("获取登录公钥", {"reqtype": "do_rsa", "type": "get_pubkey"})
@@ -398,15 +520,21 @@ def parse_storage(raw):
     groups = {}
     try:
         packet = fields(raw)
-        chunks = packet.get(26, [])
-        check(packet.get(8) == [len(chunks)] and len(packet.get(16, [])) == 1)
-        for chunk in chunks:
-            (inner,) = fields(chunk)[26]
+        check(len(packet.get(8, [])) == 1 and len(packet.get(16, [])) == 1)
+        for chunk in packet.get(26, []):
+            entry = fields(chunk)
+            (kind,), (inner,) = entry[10], entry[26]
+            # 类型不是 08 开头的单个编号时，是客户端的其他配置。
+            if not re.fullmatch(rb"\x08[\x80-\xff]*[\x00-\x7f]", kind):
+                continue
             record = fields(inner)
-            (encoded,) = record[10]
+            if 26 not in record:
+                continue  # 没有成员字段的记录不是分组
+            (encoded,), (payload,) = record[10], record[26]
+            if not encoded and payload == b",":
+                continue  # 已删除的分组只留下空记录
             name = base64.b64decode(encoded, validate=True).decode("gbk")
             check(name and name not in groups)
-            (payload,) = record.get(26, [b","])
             codes, markets = payload.decode("ascii").rsplit(",", 1)
             values = tuple(filter(None, codes.split("|")))
             check(len(values) == len(list(filter(None, markets.split("|")))))
@@ -434,7 +562,17 @@ def main(argv=None):
     parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument("--anchor", help="已有的手机分组，导入时必填")
     parser.add_argument("--apply", action="store_true", help="仅允许向新建的分组追加")
+    parser.add_argument(
+        "--details", action="store_true", help="list 显示成员、名称、加入自选的价格和日期"
+    )
+    parser.add_argument("--xlsx", type=Path, help="list 导出到新的 Excel 文件")
+    parser.add_argument("--anonymous", action="store_true", help="导出时忽略自定义作者")
     args = parser.parse_args(argv)
+    full = args.details or args.xlsx
+    if (full or args.anonymous) and (args.command != "list" or args.anchor):
+        parser.error("明细和导出仅用于不带 --anchor 的 list")
+    if args.xlsx and (args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists()):
+        parser.error("请指定不存在的 .xlsx 文件")
     if args.apply and args.command != "import":
         parser.error("仅 import 支持 --apply")
     if args.command in ("import", "verify") and not (args.archive and args.anchor):
@@ -455,7 +593,8 @@ def main(argv=None):
         api.login(key, account, password)
         del password, account
         if args.command == "list":
-            _, groups = api.groups()
+            raw = api.raw_groups()
+            _, groups = decode(raw)
             print("分组接口返回", len(groups), "组")
             if args.anchor:
                 print("旧组匹配", args.anchor in groups)
@@ -470,10 +609,32 @@ def main(argv=None):
                     return 1
                 print("默认自选", len(api.stocks()), "条")
                 return 0
-            print("默认自选", len(api.stocks()), "条")
-            for name, (_, items) in groups.items():
-                print(repr(name), len(items))
-            return int(not groups)
+            stocks = api.stock_list()
+            print("默认自选", len(stocks), "条")
+            if not full:
+                for name, (ident, items) in groups.items():
+                    dynamic = ident.startswith("1_")
+                    print(repr(name), "动态组，未查询成员" if dynamic else len(items))
+                return int(not groups)
+            result = [("我的自选", stocks), *members(raw)]
+            complete = groups and all(items is not None for _, items in result)
+            try:
+                joined = api.joined()
+            except Stop:
+                joined, complete = {}, False
+                print("未获取加入价格和日期", file=sys.stderr)
+            names, named = fetch_names([x for _, items in result for x in items or []])
+            if not named:
+                complete = False
+                print("部分股票名称未获取，请稍后重试", file=sys.stderr)
+            if args.details:
+                show(result, joined, names)
+            if args.xlsx:
+                from ths import export
+
+                export(args.xlsx, result, anonymous=args.anonymous, joined=joined, names=names)
+                print("已导出 Excel")
+            return int(not complete)
         state = sync(api, plan, args.anchor, args.apply)
         if args.command == "verify" or args.apply:
             check(
