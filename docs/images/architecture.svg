@@ -1,39 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="668" viewBox="0 0 1280 668">
-<rect x="0" y="0" width="1280" height="668" rx="26" fill="#FFF9F4" stroke="none" stroke-width="2"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="838" viewBox="0 0 1280 838">
+<rect x="0" y="0" width="1280" height="838" rx="26" fill="#FFF9F4" stroke="none" stroke-width="2"/>
 <text x="51" y="62" font-size="23" font-family="Menlo,monospace" font-weight="700" fill="#C51929" text-anchor="start">02</text>
-<text x="119" y="65" font-size="36" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">两条命令如何访问数据</text>
+<text x="119" y="65" font-size="36" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">三个命令如何访问数据</text>
 <path d="M52 94H1228" fill="none" stroke="#EBD5CA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="933" y="61" font-size="23" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="600" fill="#C51929" text-anchor="start">命令行不保存密码</text>
-<text x="48" y="143" font-size="23" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="600" fill="#624F4C" text-anchor="start">本机入口</text>
-<text x="455" y="143" font-size="23" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="600" fill="#624F4C" text-anchor="start">处理方式</text>
-<text x="899" y="143" font-size="23" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="600" fill="#624F4C" text-anchor="start">数据去向</text>
+<text x="933" y="61" font-size="23" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="600" fill="#C51929" text-anchor="start">命令行不保存密码</text>
+<text x="48" y="143" font-size="23" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="600" fill="#624F4C" text-anchor="start">本机入口</text>
+<text x="455" y="143" font-size="23" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="600" fill="#624F4C" text-anchor="start">处理方式</text>
+<text x="899" y="143" font-size="23" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="600" fill="#624F4C" text-anchor="start">数据去向</text>
 <rect x="48" y="170" width="320" height="175" rx="18" fill="#410E19" stroke="none" stroke-width="2"/>
 <text x="71" y="221" font-size="27" font-family="Menlo,monospace" font-weight="700" fill="#FFDA92" text-anchor="start">ths-readonly</text>
-<text x="71" y="270" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#FFFFFF" text-anchor="start">浏览器只读查询</text>
-<text x="71" y="309" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#FFE7D6" text-anchor="start">独立窗口或本机接收页</text>
+<text x="71" y="270" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#FFFFFF" text-anchor="start">浏览器只读查询</text>
+<text x="71" y="309" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#FFE7D6" text-anchor="start">独立窗口或本机接收页</text>
 <path d="M383 255 H438 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="455" y="170" width="357" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
-<text x="478" y="221" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">读取并校验</text>
-<text x="478" y="270" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">默认自选、普通组及动态组</text>
-<text x="478" y="309" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">可选 Chrome 扩展仍在测试</text>
+<text x="478" y="221" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">读取并校验</text>
+<text x="478" y="270" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">默认自选、普通组及动态组</text>
+<text x="478" y="309" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">可选 Chrome 扩展仍在测试</text>
 <path d="M827 255 H882 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="899" y="170" width="333" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
-<text x="922" y="221" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">本机输出</text>
-<text x="922" y="270" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">终端或 Excel 文件</text>
-<text x="922" y="309" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">不写入同花顺</text>
-<rect x="48" y="409" width="320" height="175" rx="18" fill="#410E19" stroke="none" stroke-width="2"/>
-<text x="71" y="460" font-size="27" font-family="Menlo,monospace" font-weight="700" fill="#FFDA92" text-anchor="start">ths groups</text>
-<text x="71" y="509" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#FFFFFF" text-anchor="start">账号分组命令</text>
-<text x="71" y="548" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#FFE7D6" text-anchor="start">环境变量与分组压缩包</text>
-<path d="M383 494 H438 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="455" y="409" width="357" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
-<text x="478" y="460" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">核对后增量导入</text>
-<text x="478" y="509" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查旧组、同名组和版本</text>
-<text x="478" y="548" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">显式写入后逐批回读</text>
-<path d="M827 494 H882 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="899" y="409" width="333" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
-<text x="922" y="460" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">同花顺分组服务</text>
-<text x="922" y="509" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">查询、写入和删除</text>
-<text x="922" y="548" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">删除前先备份，不覆盖旧组</text>
-<text x="52" y="634" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="600" fill="#C51929" text-anchor="start">普通查询找不到指定旧组时，才尝试 multiStorage 下载。下载结果仅供核对，不能触发写入。</text>
+<text x="922" y="221" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">本机输出</text>
+<text x="922" y="270" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">终端或 Excel 文件</text>
+<text x="922" y="309" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">不写入同花顺</text>
+<rect x="48" y="375" width="320" height="175" rx="18" fill="#410E19" stroke="none" stroke-width="2"/>
+<text x="71" y="426" font-size="27" font-family="Menlo,monospace" font-weight="700" fill="#FFDA92" text-anchor="start">ths groups</text>
+<text x="71" y="475" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#FFFFFF" text-anchor="start">账号分组命令</text>
+<text x="71" y="514" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#FFE7D6" text-anchor="start">清单、快照和账号变量</text>
+<path d="M383 460 H438 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="455" y="375" width="357" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
+<text x="478" y="426" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">核对后增量写入</text>
+<text x="478" y="475" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查同名组、版本和数量</text>
+<text x="478" y="514" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">显式写入后逐批回读</text>
+<path d="M827 460 H882 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="899" y="375" width="333" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
+<text x="922" y="426" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">同花顺分组服务</text>
+<text x="922" y="475" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">查询、写入和删除</text>
+<text x="922" y="514" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">删除前先备份，不覆盖旧组</text>
+<rect x="48" y="580" width="320" height="175" rx="18" fill="#410E19" stroke="none" stroke-width="2"/>
+<text x="71" y="631" font-size="27" font-family="Menlo,monospace" font-weight="700" fill="#FFDA92" text-anchor="start">ths screen</text>
+<text x="71" y="680" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#FFFFFF" text-anchor="start">一句话选股</text>
+<text x="71" y="719" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#FFE7D6" text-anchor="start">默认无需账号</text>
+<path d="M383 665 H438 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="455" y="580" width="357" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
+<text x="478" y="631" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">公开选股接口</text>
+<text x="478" y="680" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">显示条件理解和命中数</text>
+<text x="478" y="719" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">请求不带登录会话</text>
+<path d="M827 665 H882 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="899" y="580" width="333" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
+<text x="922" y="631" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">本机清单</text>
+<text x="922" y="680" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">可用于对比、追加和导入</text>
+<text x="922" y="719" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">不写入同花顺</text>
+<text x="52" y="805" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="600" fill="#C51929" text-anchor="start">普通查询找不到指定旧组时，才尝试 multiStorage 下载。下载结果仅供核对，不能触发写入。</text>
 </svg>

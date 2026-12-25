@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""同花顺自选组增量导入，协议参考 sunnysab/ths-favorite f81b294。"""
+"""同花顺自选分组的查询、对比、导入、追加、移除、删除和快照，协议参考 sunnysab/ths-favorite f81b294。"""
 
 import argparse
 import base64
@@ -307,7 +307,9 @@ def fetch_quotes(pairs, fields=()):
     """分批查询名称、现价和附加字段。返回结果和是否全部查询成功，查不到的股票不在结果中。"""
     wanted = [key for key in dict.fromkeys(map(tuple, pairs))
               if re.fullmatch(r"[0-9A-Za-z.]*[0-9A-Za-z]", key[0]) and key[1].isdigit()]
-    batches = [wanted[i : i + 100] for i in range(0, len(wanted), 100)]
+    # 部分网络出口查询沪深指数会被拒绝，并连累整批，因此单独成批
+    parts = [[key for key in wanted if (key[1] in ("16", "32")) == index] for index in (False, True)]
+    batches = [part[i : i + 100] for part in parts for i in range(0, len(part), 100)]
     result = {}
 
     def store(found):
@@ -315,6 +317,7 @@ def fetch_quotes(pairs, fields=()):
             row = rows[-1] if rows else {}
             name, now = str(row.get("55") or "").strip(), number(row.get("10"))
             if name:
+                name = "-" if "\ufffd" in name else name  # 美股中文名在接口返回时已损坏
                 result[key] = name, now if now and now > 0 else None, *(number(row.get(f)) for f in fields)
 
     with requests.Session() as http:
@@ -697,7 +700,7 @@ def pick(items, rows):
             if names is None:
                 quotes, complete = fetch_quotes(items)
                 check(complete, "行情接口暂时不可用，无法核对名称，请过几分钟再试，或改用代码")
-                names = {key: value[0] for key, value in quotes.items()}
+                names = {key: value[0] for key, value in quotes.items() if value[0] != "-"}
             hits = [key for key, name in names.items() if called(row, name)]
             check(hits or len(names) == len(set(items)), f"部分成员查不到名称，无法确认 {row}，请改用代码")
         check(len(hits) < 2, f"{row} 对应多只成员，已停止")

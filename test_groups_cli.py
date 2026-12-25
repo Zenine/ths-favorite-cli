@@ -132,6 +132,8 @@ class FakeService:
             assert not cookies, "行情查询不得携带登录会话"
             keys = [(c, part["market"]) for part in form["code_list"] for c in part["codes"]]
             assert len(keys) <= 100
+            if {"16", "32"} & {market for _, market in keys}:
+                return self.json(status_code=-2, data=None, status_msg="ip forbidden")
             fields = form["data_fields"][::-1]  # 真实接口不保证字段顺序
             if path == NAMES:
                 data = {key: [{"55": self.name(key[0]), "10": self.prices.get(key[0]), **self.extra}] for key in keys
@@ -420,6 +422,25 @@ class CommandTests(unittest.TestCase):
         self.service.faults = {(NAMES, n): 500 for n in (2, 4)}
         self.assertEqual(self.run_cli("list", "--details"), 1)
         self.assertIn("浦发银行", self.output)
+
+    def test_names_survive_forbidden_index(self):
+        self.service.groups[0][2] = ["1A0001", "600000", "399001"]
+        self.service.markets = {"1A0001": "16", "399001": "32"}
+        self.assertEqual(self.run_cli("list", "--details"), 1)
+        self.assertRegex(self.output, r"600000 .*10\.857 .*浦发银行")
+        self.assertRegex(self.output, r"1A0001 +16 .* -")
+        self.assertIn("部分名称和现价未获取", self.output)
+
+    def test_damaged_name_is_not_shown(self):
+        self.service.groups[0][2] = ["AAPL", "600000"]
+        self.service.markets = {"AAPL": "185"}
+        self.service.names["AAPL"] = "\u01bb\ufffd\ufffd"
+        self.service.prices["AAPL"] = "345.67"
+        self.run_cli("list", "--details")
+        self.assertRegex(self.output, r"AAPL +185 .*345\.67 .* -\n")
+        self.assertNotIn("\ufffd", self.output)
+        self.assertEqual(self.run_cli("remove", self.text("苹果"), "--group", "旧组"), 2)
+        self.assertIn("改用代码", self.output)
 
     def test_names_reject_unexpected_reply(self):
         good = {"code": "600000", "market": "17", "data_fields": ["10", "55"], "value": [[8.5, "甲"]]}

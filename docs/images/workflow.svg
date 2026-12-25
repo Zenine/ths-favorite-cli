@@ -1,39 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="532" viewBox="0 0 1280 532">
 <rect x="0" y="0" width="1280" height="532" rx="26" fill="#FFF9F4" stroke="none" stroke-width="2"/>
 <text x="51" y="62" font-size="23" font-family="Menlo,monospace" font-weight="700" fill="#C51929" text-anchor="start">01</text>
-<text x="119" y="65" font-size="36" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">分组导入流程</text>
+<text x="119" y="65" font-size="36" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">分组导入流程</text>
 <path d="M52 94H1228" fill="none" stroke="#EBD5CA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="918" y="61" font-size="23" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="600" fill="#C51929" text-anchor="start">仅 --apply 写入分组</text>
+<text x="918" y="61" font-size="23" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="600" fill="#C51929" text-anchor="start">仅 --apply 写入分组</text>
 <rect x="44" y="135" width="214" height="166" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
 <text x="66" y="173" font-size="20" font-family="Menlo,monospace" font-weight="700" fill="#C51929" text-anchor="start">preflight</text>
-<text x="66" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">检查压缩包</text>
-<text x="66" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查代码与公钥</text>
+<text x="66" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">检查清单</text>
+<text x="66" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">核对代码与公钥</text>
 <path d="M261 218 H283 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="288" y="135" width="214" height="166" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
 <text x="310" y="173" font-size="20" font-family="Menlo,monospace" font-weight="700" fill="#C51929" text-anchor="start">list</text>
-<text x="310" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">核对已有组</text>
-<text x="310" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查已知组名</text>
+<text x="310" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">核对已有组</text>
+<text x="310" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查已知组名</text>
 <path d="M505 218 H527 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="532" y="135" width="214" height="166" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
 <text x="554" y="173" font-size="20" font-family="Menlo,monospace" font-weight="700" fill="#C51929" text-anchor="start">import</text>
-<text x="554" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">预检导入</text>
-<text x="554" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查同名组与成员</text>
+<text x="554" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">预检导入</text>
+<text x="554" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查同名组与成员</text>
 <path d="M749 218 H771 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="776" y="135" width="214" height="166" rx="18" fill="#FFEDD2" stroke="#EAB467" stroke-width="2"/>
 <text x="798" y="173" font-size="20" font-family="Menlo,monospace" font-weight="700" fill="#924D10" text-anchor="start">import --apply</text>
-<text x="798" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">创建并追加</text>
-<text x="798" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">逐批回读并核对</text>
+<text x="798" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">创建并追加</text>
+<text x="798" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">逐批回读并核对</text>
 <path d="M993 218 H1015 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="1020" y="135" width="214" height="166" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
 <text x="1042" y="173" font-size="20" font-family="Menlo,monospace" font-weight="700" fill="#C51929" text-anchor="start">verify</text>
-<text x="1042" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">独立核验</text>
-<text x="1042" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">比对成员和数量</text>
+<text x="1042" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">独立核验</text>
+<text x="1042" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">比对成员和数量</text>
 <path d="M639 302 V353 H69 V378" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M883 302 V353 H672 V378" fill="none" stroke="#9F5A17" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="45" y="378" width="580" height="115" rx="15" fill="#FCE4E1" stroke="none" stroke-width="2"/>
-<text x="68" y="421" font-size="25" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">发现同名组</text>
-<text x="68" y="463" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">普通组成员相同则跳过，冲突时停止。</text>
+<text x="68" y="421" font-size="25" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">发现同名组</text>
+<text x="68" y="463" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">普通组成员相同则跳过，冲突时停止。</text>
 <rect x="651" y="378" width="580" height="115" rx="15" fill="#FFEDD2" stroke="none" stroke-width="2"/>
-<text x="674" y="421" font-size="25" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">写入中断</text>
-<text x="674" y="463" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">先回读已添加的成员，工具不会自动回滚。</text>
+<text x="674" y="421" font-size="25" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">写入中断</text>
+<text x="674" y="463" font-size="22" font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">先回读已添加的成员，工具不会自动回滚。</text>
 </svg>

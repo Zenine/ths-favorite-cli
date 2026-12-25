@@ -4,10 +4,10 @@
 <g clip-path="url(#frame)">
 <rect width="1280" height="390" fill="url(#red)"/>
 <g fill="none" stroke="#FFCE95" opacity=".2"><circle cx="1010" cy="195" r="218"/><circle cx="1010" cy="195" r="248"/><circle cx="1010" cy="195" r="278"/><circle cx="1010" cy="195" r="308"/><circle cx="1010" cy="195" r="338"/><circle cx="1010" cy="195" r="368"/><circle cx="1010" cy="195" r="398"/><circle cx="1010" cy="195" r="428"/><circle cx="1010" cy="195" r="458"/><circle cx="1010" cy="195" r="488"/><circle cx="1010" cy="195" r="518"/></g>
-<g font-family="Helvetica Neue,PingFang SC,sans-serif" fill="white">
+<g font-family="Helvetica Neue,PingFang SC,Noto Sans CJK SC,sans-serif" fill="white">
 <text x="65" y="82" font-size="28" font-weight="600" letter-spacing="1.4" fill="#FFE2AB">THS Favorite CLI</text>
 <text x="60" y="184" font-size="72" font-weight="700">同花顺自选股工具</text>
-<text x="65" y="248" font-size="29">查询自选股　·　导出 Excel　·　批量建组</text>
+<text x="65" y="248" font-size="29">查询自选股　·　一句话选股　·　管理分组</text>
 <rect x="64" y="291" width="318" height="55" rx="11" fill="#79091B" opacity=".8"/>
 <text x="85" y="327" font-family="Menlo,monospace" font-size="24" fill="#FFE2AB">$ ths groups list</text>
 </g>
