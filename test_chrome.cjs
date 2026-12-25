@@ -10,8 +10,8 @@ test('只允许本机专用入口', () => {
 test('只读请求、固定地址、动态组名编码和字段过滤',async () => {
   const calls=[]
   const replies=[{errorCode:0,result:[{code:'001',marketid:17,extra:123}]},
-    {status_code:0,data:{ids:'1_a', group_list:[{id:'1_a',name:'A&x=7',attrs:'ignore'}]}},
-    {data:{codes:[{market:33,code:'002'}]}}]
+    {status_code:0,data:{ids:'1_a', group_list:[{id:'1_a',name:'A&x=7',attrs:'{"question":"市盈率<15","other":1}'}]}},
+    {status_code:0,data:{codes:[{market:33,code:'002'}]}}]
   const out=await collect(async (url,opts)=>{
     calls.push(url)
     assert.equal(opts.method,'GET')
@@ -20,7 +20,8 @@ test('只读请求、固定地址、动态组名编码和字段过滤',async () 
     return {ok:true,json:async()=>replies.shift()}
   })
   assert.deepEqual(calls.map(s=>new URL(s).hostname),['t.10jqka.com.cn','ugc.10jqka.com.cn','apigate.10jqka.com.cn'])
-  assert.equal(new URL(calls[2]).searchParams.get('query'),'A&x=7')
+  assert.equal(new URL(calls[2]).searchParams.get('query'),'市盈率<15')
+  assert.equal(out.groups.data.group_list[0].question,'市盈率<15')
   assert.equal(out.stocks.result[0].extra,undefined)
   assert.equal(out.groups.data.group_list[0].attrs,undefined)
   assert.equal(out.dynamic['A&x=7'].data.codes[0].code,'002')
@@ -84,7 +85,7 @@ test('模拟扩展点击与真实 Python 接收端联调', {timeout:10000},async
     {status_code:0,data:{ids:'0_a,1_b',group_list:[
       {id:'0_a',name:'示例组',content:'000001|,33|',num:1},
       {id:'1_b',name:'动态示例'}]}},
-    {data:{codes:[{code:'ABC',market:'17'}]}}]
+    {status_code:0,data:{codes:[{code:'ABC',market:'17'}]}}]
   await assert.rejects(run({url,id:1},docs,()=>assert.fail('禁止查询'),'0'.repeat(32)),/pairing/)
   await run({url,id:1},docs,async()=>({ok:true,json:async()=>replies.shift()}),pairing)
   assert.equal((await end)[0],0)
@@ -99,10 +100,16 @@ test('动态组失败时保留其余数据，由命令行标记不完整',async(
   const out=await collect(async url=>{
     if(!url.includes('dynamicplate')) return {ok:true,json:async()=>replies.shift()}
     if(new URL(url).searchParams.get('query')==='甲') return {ok:false}
-    return {ok:true,json:async()=>({data:{codes:[{code:'1',market:33}]}})}
+    return {ok:true,json:async()=>({status_code:0,data:{codes:[{code:'1',market:33}]}})}
   })
   assert.deepEqual(Object.keys(out.dynamic),['乙'])
   assert.equal(out.groups.data.group_list.length,2)
+})
+test('动态组条件被拒绝时不当作空组',async()=>{
+  const replies=[{errorCode:0,result:[]},{status_code:0,data:{group_list:[{id:'1_a',name:'甲'}]}},
+    {status_code:-100,data:{codes:[]}}]
+  const out=await collect(async()=>({ok:true,json:async()=>replies.shift()}))
+  assert.deepEqual(Object.keys(out.dynamic),[])
 })
 test('弹窗提交后清空配对码并给出可读提示',async()=>{
   const vm=require('node:vm')

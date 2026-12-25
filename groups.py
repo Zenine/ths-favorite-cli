@@ -3,15 +3,17 @@
 
 import argparse
 import base64
+import contextlib
 import json
 import math
 import os
 import re
 import sys
 import time
+import unicodedata
 import zipfile
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -19,6 +21,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
+
+
+CHINA = timezone(timedelta(hours=8))
 
 
 class Stop(Exception):
@@ -30,14 +35,40 @@ def check(ok, reason="响应不完整，已停止"):
         raise Stop(reason)
 
 
+# 沪市主板和科创板、深市主板和创业板、沪市 ETF、深市 ETF、北交所
+MARKETS = (
+    ("17", r"60[0135]\d{3}|68[89]\d{3}"),
+    ("33", r"00[0-3]\d{3}|30[0-2]\d{3}"),
+    ("20", r"5[123568]\d{4}"),
+    ("36", r"15[89]\d{3}"),
+    ("151", r"920\d{3}"),
+)
+
+
 def market(code):
-    check(
-        re.fullmatch(r"(?:600|601|603|605|688|000|001|002|003|300|301)[0-9]{3}", code),
-        "只接受沪深普通股票代码",
-    )
-    return "17" if code.startswith("6") else "33"
+    """按代码推断市场编号。沪市风险警示股实际为 22，写入前由 resolve 查询确认。"""
+    for market_id, pattern in MARKETS:
+        if re.fullmatch(pattern, code, re.ASCII):
+            return market_id
+    raise Stop("只接受沪深北股票和场内 ETF 的六位代码，或股票名称")
 
 
+def keyed(codes):
+    return tuple((code, market(code)) for code in codes)
+
+
+def same(key):
+    """沪市股票戴帽或摘帽时，市场编号在 17 和 22 之间变化，对比时视为同一只。"""
+    return (key[0], "17") if key[1] == "22" else tuple(key)
+
+
+def missing(keys, known):
+    """返回 keys 中不在 known 里的股票，保持原顺序。"""
+    known = set(map(same, known))
+    return [key for key in keys if same(key) not in known]
+
+
+GROUP_NAME = r"[\w-]{1,16}"
 MAX_ARCHIVE = 2 * 1024 * 1024
 MAX_FILES = 100
 MAX_TOTAL = 1024 * 1024
@@ -55,27 +86,100 @@ def bounded(response, limit=4_000_000):
         response.close()
 
 
-def parse_codes(raw):
-    codes = raw.decode("utf-8-sig").splitlines()
-    check(codes, "清单为空")
-    for code in codes:
-        market(code)
-    check(len(set(codes)) == len(codes), "有重复代码")
-    return codes
+def parse_codes(raw, *, anything=False):
+    """每行一个六位代码或股票名称，允许全角字符和首尾空格。anything 表示不限制品种，用于从分组中移除。"""
+    rows = [unicodedata.normalize("NFKC", row).strip() for row in raw.decode("utf-8-sig").splitlines()]
+    check(rows, "清单为空")
+    for row in () if anything else filter(None, rows):
+        if re.match(r"[0-9]{6}", row) or row.isdecimal() or not re.fullmatch(r"[*\w][\w *·&-]{1,19}", row) or "或" in row:
+            market(row)
+    check(all(rows), "清单中有空行")
+    check(len(set(rows)) == len(rows), "有重复代码")
+    return rows
 
 
-def load_lists(path, group):
-    """读取对比用的清单。压缩包中不同分组可以包含同一只股票。"""
+def plain(name):
+    """统一全角字符、空格和大小写，便于比较股票名称。"""
+    return re.sub(r"\s", "", unicodedata.normalize("NFKC", name)).upper()
+
+
+def called(row, name):
+    """清单中的名称与股票名称是否相同，忽略 -U、-W、-WD 等后缀。"""
+    return plain(row) in (plain(name), re.sub(r"-[A-Z]+$", "", plain(name)))
+
+
+def lookup(names):
+    """按股票名称查代码，名称须完全一致。返回以名称为键的股票。"""
+    result, problems = {}, []
+    for start in range(0, len(names), 20):
+        part = names[start : start + 20]
+        found, _ = screen("股票简称是" + "或".join(map(plain, part)))
+        quotes, complete = fetch_quotes(found)
+        check(complete, "行情接口暂时不可用，无法核对名称，请过几分钟再试，或改用代码")
+        for name in part:
+            hits = [key for key, row in quotes.items() if importable(*key) and called(name, row[0])]
+            if len(hits) == 1:
+                result[name] = hits[0]
+                print(name, "=", hits[0][0], flush=True)
+                continue
+            near = {key: quotes[key] for key in hits}
+            if not hits and len(problems) < 5:
+                with contextlib.suppress(Stop):  # 只用于提示，查不到不影响结论
+                    near = fetch_quotes(screen("股票简称包含" + plain(name))[0][:5])[0]
+            near = "、".join(f"{key[0]} {row[0]}" for key, row in sorted(near.items()))
+            problems.append(f"{name}（{'相近：' + near if near else '没有相近的股票'}）")
+    check(not problems, "无法确定名称对应的股票：" + "；".join(problems) + "。请改用代码，ETF 只能用代码")
+    return result
+
+
+def resolve(plan):
+    """把清单中的代码和名称换成代码与市场编号，编号以接口返回为准，查不到就停止。"""
+    if all(isinstance(row, tuple) for part in plan.values() for row in part):
+        return plan  # 来自快照，已带市场编号
+    rows = list(dict.fromkeys(row for part in plan.values() for row in part))
+    names = [row for row in rows if not re.fullmatch(r"[0-9]{6}", row)]
+    keys = lookup(names) if names else {}
+    codes = [row for row in rows if row not in keys]
+    for title, wanted in (("股票代码是", [code for code in codes if market(code) not in ("20", "36")]),
+                          ("基金代码是", [code for code in codes if market(code) in ("20", "36")])):
+        for start in range(0, len(wanted), 50):
+            part = wanted[start : start + 50]
+            try:
+                found, _ = screen(title + "、".join(part))
+            except Stop:
+                raise Stop("查询接口暂时不可用，无法核对清单，请稍后再试") from None
+            keys |= {key[0]: key for key in found if key[0] in part and same(key) == (key[0], market(key[0]))}
+    lost = [code for code in codes if code not in keys]
+    check(not lost, "没有查到：" + "、".join(lost[:20]))
+    result = {name: tuple(keys[row] for row in part) for name, part in plan.items()}
+    for name, pairs in result.items():
+        check(len(set(pairs)) == len(pairs), f"{name!r} 有重复代码")
+    return result
+
+
+def load_lists(path, group=None, *, existing=False):
+    """读取压缩包、文本清单或快照中的一个分组。existing 表示分组已在手机上，不限制文本清单对应的组名。"""
+    if path.suffix.lower() == ".json":
+        found = [saved["members"] for saved in load_snapshot(path)["groups"] if saved["name"] == group]
+        check(found and found[0] is not None, f"快照中没有普通分组 {group!r}")
+        check(existing or group != "我的自选", "不能新建与默认自选同名的分组")
+        check(len(set(map(same, found[0]))) == len(found[0]), f"快照的分组 {group!r} 中有重复代码")
+        return {group: found[0]}
     if path.suffix.lower() != ".txt":
-        return load(path, shared=True)
+        return load(path)
     check(path.stat().st_size < 65536, "清单超过 64 KiB")
-    return {group or path.stem: parse_codes(path.read_bytes())}
+    name = group or path.stem
+    check(
+        existing or (re.fullmatch(GROUP_NAME, name) and name != "我的自选"),
+        "分组名称不符合要求",
+    )
+    return {name: parse_codes(path.read_bytes())}
 
 
-def load(path, *, shared=False):
+def load(path):
     check(Path(path).stat().st_size <= MAX_ARCHIVE, "压缩包超过 2 MiB")
     remaining = MAX_TOTAL
-    result, seen = {}, set()
+    result = {}
     with zipfile.ZipFile(path) as z:
         check(len(z.infolist()) <= MAX_FILES, "分组超过 100 个")
         for entry in z.infolist():
@@ -84,7 +188,7 @@ def load(path, *, shared=False):
                 and entry.file_size < 65536
                 and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                 and entry.orig_filename == entry.filename
-                and re.fullmatch(r"[\w-]{1,16}\.txt", entry.filename),
+                and re.fullmatch(GROUP_NAME + r"\.txt", entry.filename),
                 "压缩包中有无效文件",
             )
             name = entry.filename[:-4]
@@ -93,10 +197,7 @@ def load(path, *, shared=False):
                 raw = src.read(min(65536, remaining + 1))
                 check(len(raw) == entry.file_size and not src.read(1), "清单大小异常")
             remaining -= len(raw)
-            codes = parse_codes(raw)
-            check(shared or seen.isdisjoint(codes), "有重复代码")
-            seen.update(codes)
-            result[name] = codes
+            result[name] = parse_codes(raw)
     check(result, "没有可导入的清单")
     return result
 
@@ -115,12 +216,17 @@ def decode(obj):
             "分组名称或编号重复",
         )
         ids.add(ident)
-        codes = tuple(
-            filter(None, (row.get("content") or "").partition(",")[0].split("|"))
-        )
-        if not ident.startswith("1_") and row.get("num") is not None:
-            check(len(codes) == int(row["num"]), "分组成员数量与接口声明不一致")
-        groups[name] = ident, codes
+        codes, _, markets = (row.get("content") or "").partition(",")
+        codes, markets = ([x for x in part.split("|") if x] for part in (codes, markets))
+        if is_dynamic(ident):
+            codes = markets = ()
+        else:
+            check(len(codes) == len(markets), "分组成员与市场编号数量不一致")
+            check(
+                row.get("num") is None or len(codes) == int(row["num"]),
+                "分组成员数量与接口声明不一致",
+            )
+        groups[name] = ident, tuple(zip(codes, markets, strict=True))
     expected = body.get("ids")
     if expected:
         keys = re.split("[,|]", expected) if isinstance(expected, str) else expected
@@ -128,19 +234,13 @@ def decode(obj):
     return str(body["version"]), groups
 
 
-def members(obj):
-    """按接口顺序返回组名和成员，动态组成员不在此接口中，记为 None。"""
-    decode(obj)
-    result = []
-    for row in obj["data"]["group_list"]:
-        if str(row["id"]).startswith("1_"):
-            result.append((row["name"], None))
-            continue
-        codes, _, markets = (row.get("content") or "").partition(",")
-        codes, markets = ([x for x in part.split("|") if x] for part in (codes, markets))
-        check(len(codes) == len(markets), "分组成员与市场编号数量不一致")
-        result.append((row["name"], list(zip(codes, markets, strict=True))))
-    return result
+def is_dynamic(ident):
+    return ident.startswith("1_")
+
+
+def members(groups):
+    """动态组成员不在分组接口中，记为 None。"""
+    return [(name, None if is_dynamic(ident) else items) for name, (ident, items) in groups.items()]
 
 
 def parse_joined(raw):
@@ -160,62 +260,82 @@ def parse_joined(raw):
         raise Stop("加入记录格式异常") from None
 
 
-def parse_price(text):
-    """停牌、退市或无报价时返回 None。"""
+def number(value):
+    """转成有限数值，停牌、退市或无数据时返回 None。"""
     try:
-        value = float(text)
+        value = float(value)
     except (TypeError, ValueError):
         return None
-    return value if math.isfinite(value) and value > 0 else None
+    return value if math.isfinite(value) else None
 
 
-def parse_quotes(raw, market_id):
-    """返回名称和现价，现价缺失时为 None。"""
+class Limited(Stop):
+    """接口限流，不再继续查询。"""
+
+
+def quota(http, action, codes, **body):
+    """查询同花顺网页行情接口，不携带登录会话。返回以代码和市场编号为键的数据行。"""
+    markets = {}
+    for code, market_id in codes:
+        markets.setdefault(market_id, []).append(code)
     try:
-        text = re.fullmatch(r"multimarketreal\((.*)\)\s*", raw.decode("utf-8"), re.DOTALL)[1]
-        rows = json.loads(text)[market_id].items()
-        return {
-            (code, market_id): (row["name"].strip(), parse_price(row.get("10")))
-            for code, row in rows
-            if isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"].strip()
-        }
-    except (ValueError, KeyError, TypeError, AttributeError):
+        response = http.post(
+            "https://quota-h.10jqka.com.cn/fuyao/common_hq_aggr/quote/v1/" + action,
+            json={"code_list": [{"codes": v, "market": m} for m, v in markets.items()],
+                  "trade_class": "intraday", **body},
+            headers={"User-Agent": "Mozilla/5.0"},
+            allow_redirects=False,
+            timeout=10,
+            stream=True,
+        )
+        if response.status_code in (403, 429):
+            response.close()
+            raise Limited("行情接口限流")
+        obj = json.loads(bounded(response))
+    except (requests.RequestException, ValueError):
+        raise Stop("行情接口连接失败") from None
+    try:
+        check(obj["status_code"] == 0, "行情接口拒绝请求")
+        return {(str(row["code"]), str(row["market"])): [dict(zip(row["data_fields"], values, strict=True))
+                                                         for values in row["value"]]
+                for row in obj["data"]["quote_data"]}
+    except (KeyError, TypeError, ValueError):
         raise Stop("行情响应格式异常") from None
 
 
-def fetch_quotes(pairs):
-    """从公开行情接口按市场分批查询名称和现价，不携带登录会话。返回结果和是否全部查询成功。"""
-    wanted = {}
-    for code, market_id in pairs:
-        if re.fullmatch(r"[0-9A-Za-z.]*[0-9A-Za-z]", code) and market_id.isdigit():
-            wanted.setdefault(market_id, {})[code] = None
-    batches = [
-        (market_id, list(codes)[i : i + 100])
-        for market_id, codes in wanted.items()
-        for i in range(0, len(codes), 100)
-    ]
+def fetch_quotes(pairs, fields=()):
+    """分批查询名称、现价和附加字段。返回结果和是否全部查询成功，查不到的股票不在结果中。"""
+    wanted = [key for key in dict.fromkeys(map(tuple, pairs))
+              if re.fullmatch(r"[0-9A-Za-z.]*[0-9A-Za-z]", key[0]) and key[1].isdigit()]
+    batches = [wanted[i : i + 100] for i in range(0, len(wanted), 100)]
     result = {}
+
+    def store(found):
+        for key, rows in found.items():
+            row = rows[-1] if rows else {}
+            name, now = str(row.get("55") or "").strip(), number(row.get("10"))
+            if name:
+                result[key] = name, now if now and now > 0 else None, *(number(row.get(f)) for f in fields)
+
     with requests.Session() as http:
         http.trust_env = False
-        for attempt in range(2):  # 接口偶发 502，失败的批次只重试一轮
+        for attempt in range(2):  # 失败的批次只重试一轮
             if attempt:
                 time.sleep(1)
             failed = []
-            for market_id, codes in batches:
+            for batch in batches:
                 try:
-                    response = http.get(
-                        f"https://d.10jqka.com.cn/multimarketreal/{market_id}/{'_'.join(codes)}/10",
-                        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.10jqka.com.cn/"},
-                        allow_redirects=False,
-                        timeout=5,
-                        stream=True,
-                    )
-                    if response.status_code == 403:  # 请求过多，继续查询只会延长限制
-                        response.close()
-                        return result, False
-                    result.update(parse_quotes(bounded(response), market_id))
-                except (Stop, requests.RequestException):
-                    failed.append((market_id, codes))
+                    store(quota(http, "multi_last_snapshot", batch, data_fields=["55", "10", *fields]))
+                    # 沪市股票戴帽或摘帽后，分组里可能仍是旧编号，换另一个编号再查
+                    twins = {(code, "17" if m == "22" else "22"): (code, m)
+                             for code, m in batch if m in ("17", "22") and (code, m) not in result}
+                    if twins:
+                        other = quota(http, "multi_last_snapshot", twins, data_fields=["55", "10", *fields])
+                        store({twins[key]: rows for key, rows in other.items() if key in twins})
+                except Limited:
+                    return result, False
+                except Stop:
+                    failed.append(batch)
             batches = failed
             if not batches:
                 break
@@ -242,42 +362,176 @@ def xml_item(raw, step):
     return item.attrib
 
 
-class Facts:
-    """按代码和市场编号汇总名称、现价和加入默认自选的记录。"""
+def daily(http, key, day, kind):
+    """读取截至某日的日线最高价和最低价，kind 为 actual 不复权或 forward 前复权。"""
+    midnight = datetime(day.year, day.month, day.day, tzinfo=CHINA)
+    twin = {"17": "22", "22": "17"}.get(key[1])
+    for each in (key, (key[0], twin)) if twin else (key,):  # 戴帽或摘帽后，旧编号查不到日线
+        rows = quota(http, "single_kline", [each], time_period="day_1", trade_date=-1, adjust_type=kind,
+                     begin_time=int((midnight - timedelta(days=40)).timestamp() * 1000),
+                     end_time=int((midnight + timedelta(days=1)).timestamp() * 1000) - 1,
+                     data_fields=["1", "8", "9"]).get(tuple(each), [])
+        if rows:
+            break
+    try:
+        result = {datetime.fromtimestamp(row["1"] / 1000, CHINA).date(): (number(row["8"]), number(row["9"]))
+                  for row in rows}
+        return {day: (high, low) for day, (high, low) in result.items() if high and low and high >= low > 0}
+    except (KeyError, TypeError, ValueError):
+        raise Stop("日线响应格式异常") from None
 
-    def __init__(self, api, pairs):
+
+def adjusted_price(http, key, price, day):
+    """把加入当日的不复权价格折算为前复权价格，无法确认时返回 None。"""
+    unit = 0.001 if key[1] in ("20", "36") else 0.01  # 基金价格有三位小数
+    raw = daily(http, key, day, "actual")
+    # 交易日开盘前加入时，价格属于前一个交易日
+    days = sorted((x for x in raw if x <= day), reverse=True)[: 2 if day in raw else 1]
+    days = [x for x in days if raw[x][1] - unit / 2 <= price <= raw[x][0] + unit / 2]
+    if not days:
+        return None
+    forward = daily(http, key, day, "forward")
+    values = []
+    for found in days:
+        if found not in forward:
+            return None
+        (high, low), (top, bottom) = raw[found], forward[found]
+        # 同一天内前复权价与不复权价呈线性关系，按价格在当日区间中的位置换算
+        share = min(1, max(0, (price - low) / (high - low))) if high > low else 0
+        values.append(bottom + share * (top - bottom))
+    # 价格同时落在除权前后两天的区间内时，无法判断属于哪一天
+    return values[0] if max(values) - min(values) < unit * 1.1 else None
+
+
+def adjust(joined, keys):
+    """折算加入后发生过除权的股票。返回前复权加入价格和未能折算的股票。"""
+    today = datetime.now(CHINA).date()
+    result, pending = {}, {}
+    for key in dict.fromkeys(keys):
+        price, day = joined.get(same(key), (None, None))
+        if price and price > 0 and day and key[1] in {"17", "22", "33", "151", "20", "36"}:
+            pending[key] = price, day
+    days = sorted({day for key, (_, day) in pending.items() if key[1] not in ("20", "36")})
+    size = max(1, math.ceil(len(days) / 12))  # 按加入日期分段，最多查询 12 次除权记录
+    for start in range(0, len(days), size):
+        part = days[start : start + size]
+        first = part[0]  # 含加入当日，除权日开盘前加入时价格属于前一个交易日
+        try:
+            found, conditions = screen(f"{first.year}年{first.month}月{first.day}日至"
+                                       f"{today.year}年{today.month}月{today.day}日除权除息")
+            check(any("除权除息日" in text for text in conditions))
+        except Limited:
+            break
+        except Stop:
+            continue  # 查不到除权记录时，逐只核对
+        changed = set(map(same, found))
+        for key, (price, day) in list(pending.items()):
+            if day in part and key[1] not in ("20", "36") and same(key) not in changed:
+                result[key] = price
+                del pending[key]
+    if pending:
+        print(f"正在逐只折算 {len(pending)} 只", file=sys.stderr, flush=True)
+    missed = []
+    with requests.Session() as http:
+        http.trust_env = False
+        for done, (key, (price, day)) in enumerate(pending.items()):
+            try:
+                value = adjusted_price(http, key, price, day)
+            except Limited:  # 继续查询只会延长限制
+                missed.extend(list(pending)[done:])
+                break
+            except Stop:
+                value = None
+            if value is None:
+                missed.append(key)
+            else:
+                result[key] = value
+    return result, missed
+
+
+# 标题、接口字段、倍数、终端格式、表格格式
+QUOTES = (
+    ("今日涨跌幅", "199112", 0.01, "+.2%", "0.00%"),
+    ("成交额（亿元）", "19", 1e-8, ".2f", "0.00"),
+    ("换手率", "1968584", 0.01, ".2%", "0.00%"),
+    ("市盈率", "2034120", 1, ".2f", "0.00"),
+    ("总市值（亿元）", "3541450", 1e-8, ".2f", "0.00"),
+    ("流通市值（亿元）", "3475914", 1e-8, ".2f", "0.00"),
+)
+
+
+def padded(text, width):
+    """按终端显示宽度补空格，汉字占两格。"""
+    return text + " " * (width - sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text))
+
+
+class Facts:
+    """按代码和市场编号汇总名称、行情和加入默认自选的记录。"""
+
+    def __init__(self, api, pairs, *, quotes=False, adjusted=False):
         self.complete = True
         try:
-            self.joined = api.joined()
+            self.joined = {same(key): row for key, row in api.joined().items()}
         except Stop:
             self.joined, self.complete = {}, False
             print("未获取加入价格和日期", file=sys.stderr)
-        self.quotes, quoted = fetch_quotes(pairs)
+        self.extra = QUOTES if quotes else ()
+        self.quotes, quoted = fetch_quotes(pairs, [field for _, field, *_ in self.extra])
         if not quoted:
             self.complete = False
             print("部分名称和现价未获取，请稍后重试", file=sys.stderr)
+        self.adjusted = None
+        if adjusted:
+            priced = [key for key in pairs if self.quotes.get(key, (None, None))[1]]
+            self.adjusted, missed = adjust(self.joined, priced)
+            if missed:
+                self.complete = False
+                print(f"{len(missed)} 只未能折算，涨跌幅仍为未复权", file=sys.stderr)
+        self.columns_info = [
+            ("加入自选价格", 13, "", "0.00#"), ("加入自选日期", 13, "", "yyyy-mm-dd"), ("现价", 10, "", "0.00#"),
+            ("加入以来涨跌幅" if adjusted else "加入以来涨跌幅（未复权）", 15 if adjusted else 25, "+.2%", "0.00%"),
+            *((title, 17, text, style) for title, _, _, text, style in self.extra),
+        ]
 
     def get(self, key):
-        name, now = self.quotes.get(key, (None, None))
-        price, day = self.joined.get(key, (None, None))
-        gain = round(now / price - 1, 6) if now and price and price > 0 else None
-        return name, price, day, now, gain
+        """返回名称、各列数值和涨跌幅是否已折算。"""
+        name, now, *extra = self.quotes.get(key, (None, None, *(None for _ in self.extra)))
+        price, day = self.joined.get(same(key), (None, None))
+        done = self.adjusted is not None and key in self.adjusted
+        base = self.adjusted[key] if done else price
+        gain = round(now / base - 1, 6) if now and base and base > 0 else None
+        values = [None if value is None else round(value * scale, 6)
+                  for value, (_, _, scale, *_) in zip(extra, self.extra, strict=True)]
+        return name, [price, day, now, gain, *values], done
+
+    def header(self):
+        titles = "".join(padded(title, width) + " " for title, width, *_ in self.columns_info)
+        return f"{padded('代码', 8)} {padded('市场', 4)} {titles}名称"
 
     def line(self, key):
-        name, price, day, now, gain = self.get(key)
-        cells = (key[0], 8), (key[1], 4), (price, 10), (day, 10), (now, 10)
-        text = " ".join(f"{'-' if value is None else str(value):<{width}}" for value, width in cells)
-        return f"{text} {'-' if gain is None else format(gain, '+.2%'):<9} {name or '-'}"
+        name, values, done = self.get(key)
+        cells = []
+        for number, (value, (_, width, style, _)) in enumerate(zip(values, self.columns_info, strict=True)):
+            text = "-" if value is None else format(value, style) if style else str(value)
+            if number == 3 and value is not None and self.adjusted is not None and not done:
+                text += "*"
+            cells.append(f"{text:<{width}}")
+        return f"{key[0]:<8} {key[1]:<4} {' '.join(cells)} {name or '-'}"
 
     def columns(self, keys):
-        titles = [("股票名称", None), ("加入自选价格", "0.00#"), ("加入自选日期", "yyyy-mm-dd"),
-                  ("现价", "0.00#"), ("加入以来涨跌幅", "0.00%")]
         rows = {key: self.get(key) for key in keys}
-        return [(title, style, {key: row[i] for key, row in rows.items()})
-                for i, (title, style) in enumerate(titles)]
+        result = [("股票名称", None, {key: row[0] for key, row in rows.items()})]
+        for number, (title, _, _, style) in enumerate(self.columns_info):
+            result.append((title, style, {key: row[1][number] for key, row in rows.items()}))
+            if number == 3 and self.adjusted is not None:
+                result.append(("涨跌幅口径", None, {
+                    key: None if row[1][3] is None else "前复权" if row[2] else "未复权"
+                    for key, row in rows.items()}))
+        return result
 
 
 def show(result, facts):
+    print(" ", facts.header())
     for name, items in result:
         if items is None:
             print(repr(name), "动态组，未查询成员")
@@ -288,21 +542,20 @@ def show(result, facts):
 
 
 def diff(api, plan):
-    """只读对比清单和手机分组，代码与市场编号都相同才算同一只。返回是否全部对比完成。"""
-    groups = dict(members(api.raw_groups()))
-    wanted = {name: [(code, market(code)) for code in codes] for name, codes in plan.items()}
+    """只读对比清单和手机分组。返回是否全部对比完成。"""
+    groups = dict(members(api.groups()[1]))
     facts = Facts(api, [key for name in plan if groups.get(name, ()) is not None
-                        for key in (*wanted[name], *groups.get(name, ()))])
+                        for key in (*plan[name], *groups.get(name, ()))])
     complete = facts.complete
-    for name, new in wanted.items():
+    print("   ", facts.header())
+    for name, new in plan.items():
         old = groups.get(name, [])
         if old is None:
             print(repr(name), "动态组，无法对比")
             complete = False
             continue
-        added = [key for key in new if key not in old]
-        kept = [key for key in old if key in new]
-        removed = [key for key in old if key not in new]
+        added, removed = missing(new, old), missing(old, new)
+        kept = [key for key in old if key not in removed]
         if name in groups:
             print(repr(name), f"清单 {len(new)} 只，分组 {len(old)} 只，"
                   f"新增 {len(added)}，保留 {len(kept)}，移出 {len(removed)}")
@@ -314,6 +567,40 @@ def diff(api, plan):
     return complete
 
 
+@contextlib.contextmanager
+def progress(name, done):
+    """写入中断时说明停在哪个分组，不隐藏已完成的部分。"""
+    try:
+        yield
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 网络异常可能包含会话信息
+        reason = str(exc) if isinstance(exc, Stop) else "请求中断，服务端可能已写入"
+        finished = "、".join(map(repr, done)) or "无"
+        raise Stop(f"停在分组 {name!r}，{reason}。已完成：{finished}。请先用 list 或 diff 核对") from None
+
+
+def fill(api, name, pairs, version, state):
+    """分批追加并逐批回读。新成员排在前面，因此从清单末尾开始。"""
+    others = {k: v for k, v in state.items() if k != name}
+    ident, expected = state[name]
+    for start in reversed(range(0, len(pairs), 100)):
+        part = tuple(pairs[start : start + 100])
+        expected = part + tuple(expected)
+        api.append(ident, part, version)
+        version, state = api.groups()
+        check(
+            state.get(name, (None,))[0] == ident
+            and Counter(map(same, state[name][1])) == Counter(map(same, expected)),
+            "追加未通过回读核验，不自动重试",
+        )
+        check({k: v for k, v in state.items() if k != name} == others, "其他分组发生变化，已停止")
+    return version, state
+
+
+def matches(state, plan):
+    return all(n in state and Counter(map(same, state[n][1])) == Counter(map(same, pairs))
+               for n, pairs in plan.items())
+
+
 def sync(api, plan, anchor, apply):
     version, state = api.groups()
     check(
@@ -322,49 +609,360 @@ def sync(api, plan, anchor, apply):
     )
     initial = api.stocks()
     check(initial, "未确认原自选清单")
-    for name, codes in plan.items():
+    for name, pairs in plan.items():
         if name in state:
-            ident, old = state[name]
             check(
-                not ident.startswith("1_") and Counter(old) == Counter(codes),
+                not is_dynamic(state[name][0]) and matches(state, {name: pairs}),
                 "存在同名但内容不同的分组，未覆盖",
             )
     if not apply:
         return state
-    for name, codes in plan.items():
+    done = []
+    for name, pairs in plan.items():
         if name in state:
             continue
-        before = state
-        api.create(name, version)
-        version, state = api.groups()
-        check(
-            name in state
-            and not state[name][1]
-            and not state[name][0].startswith("1_"),
-            "新组回读异常，已停止",
-        )
-        ident = state[name][0]
-        check(
-            {k: v for k, v in state.items() if k != name} == before,
-            "旧组发生变化，已停止",
-        )
-        for code in reversed(codes):
-            expected = Counter(state[name][1]) + Counter([code])
-            api.add(ident, code, version)
+        with progress(name, done):
+            before = state
+            api.create(name, version)
             version, state = api.groups()
             check(
-                state.get(name, (None,))[0] == ident
-                and Counter(state[name][1]) == expected,
-                "追加未通过回读核验，不自动重试",
+                name in state and not state[name][1] and not is_dynamic(state[name][0]),
+                "新组回读异常，已停止",
             )
             check(
                 {k: v for k, v in state.items() if k != name} == before,
-                "其他分组发生变化，已停止",
+                "旧组发生变化，已停止",
             )
-        check(initial <= api.stocks(), "默认自选与原清单不符，已停止")
+            version, state = fill(api, name, pairs, version, state)
+            check(initial <= api.stocks(), "默认自选与原清单不符，已停止")
+        done.append(name)
         print(name, len(state[name][1]), "条已核对", flush=True)
-    check(all(Counter(state[n][1]) == Counter(cs) for n, cs in plan.items()))
+    check(matches(state, plan))
     return state
+
+
+def append(api, plan, apply):
+    """只向已有普通组追加缺少的股票，不新建、不移除。"""
+    version, state = api.groups()
+    todo = {}
+    for name, pairs in plan.items():
+        check(name in state, f"手机上没有分组 {name!r}，请用 import 新建")
+        _, old = ordinary(state, name)
+        todo[name] = missing(pairs, old)
+        print(repr(name), f"现有 {len(old)} 只，将追加 {len(todo[name])} 只：" +
+              " ".join(code for code, _ in todo[name]), flush=True)
+    if not apply:
+        print("预检通过，未写入")
+        return
+    initial, done = api.stocks(), []
+    for name, pairs in todo.items():
+        if pairs:
+            with progress(name, done):
+                version, state = fill(api, name, pairs, version, state)
+                check(initial <= api.stocks(), "默认自选与原清单不符，已停止")
+        done.append(name)
+        print(repr(name), len(state[name][1]), "只，已核对", flush=True)
+
+
+def ordinary(state, name):
+    """返回可以改动的普通分组。"""
+    check(name != "我的自选", "不能改动默认自选")
+    check(name in state, f"手机上没有分组 {name!r}")
+    check(not is_dynamic(state[name][0]), f"{name!r} 是动态组，不能改动")
+    return state[name]
+
+
+def preview(keys):
+    quotes, complete = fetch_quotes(keys)
+    for key in keys:
+        print(f"  - {key[0]:<8} {key[1]:<4} {quotes.get(key, ('-',))[0]}")
+    if not complete:
+        print("部分名称未获取，请核对代码", file=sys.stderr)
+
+
+def back_up(api, state, path, count, expect):
+    """数量与预览一致时，先保存快照再允许删除。返回默认自选。"""
+    check(count == expect, f"数量与预览不符，现为 {count}，未写入。请重新预览")
+    data = save(api, path, state)
+    print("已备份", flush=True)
+    return set(data["stocks"])
+
+
+def pick(items, rows):
+    """按代码或名称在分组成员中找股票。返回找到的成员和不在分组中的行。"""
+    names, found, absent = None, [], []
+    for row in rows:
+        hits = [key for key in items if key[0].upper() == row.upper()]
+        if not hits and not re.fullmatch(r"[0-9]{6}", row):
+            if names is None:
+                quotes, complete = fetch_quotes(items)
+                check(complete, "行情接口暂时不可用，无法核对名称，请过几分钟再试，或改用代码")
+                names = {key: value[0] for key, value in quotes.items()}
+            hits = [key for key, name in names.items() if called(row, name)]
+            check(hits or len(names) == len(set(items)), f"部分成员查不到名称，无法确认 {row}，请改用代码")
+        check(len(hits) < 2, f"{row} 对应多只成员，已停止")
+        (found if hits else absent).append(hits[0] if hits else row)
+    check(len(set(found)) == len(found), "有重复代码")
+    return found, absent
+
+
+def remove(api, name, rows, apply, backup, expect):
+    """从普通分组移除清单中的股票，逐只写入并回读。"""
+    version, state = api.groups()
+    ident, items = ordinary(state, name)
+    found, absent = pick(items, rows)
+    if absent:
+        print("不在分组中，跳过：" + "、".join(absent))
+    if not found:
+        check(not apply or expect == 0, "数量与预览不符，现为 0，未写入。请重新预览")
+        print("没有需要移除的股票，未写入")
+        return
+    print(repr(name), f"现有 {len(items)} 只，将移除 {len(found)} 只，剩余 {len(items) - len(found)} 只")
+    preview(found)
+    if not apply:
+        print(f"预检通过，未写入。确认后加 --apply --backup 新文件.json --expect {len(found)}")
+        return
+    initial = back_up(api, state, backup, len(found), expect)
+    others, left, done = {k: v for k, v in state.items() if k != name}, list(items), []
+    with progress(name, done):
+        for key in found:
+            api.remove(ident, key, version)
+            left.remove(key)
+            version, state = api.groups()
+            check(state.get(name, (None,))[0] == ident and Counter(state[name][1]) == Counter(left),
+                  "移除未通过回读核验，不自动重试")
+            check({k: v for k, v in state.items() if k != name} == others, "其他分组发生变化，已停止")
+            done.append(key[0])
+        check(initial <= api.stocks(), "默认自选与原清单不符，已停止")
+    print(repr(name), f"已移除 {len(done)} 只，剩余 {len(left)} 只，已核对")
+
+
+def delete(api, name, apply, backup, expect):
+    """删除一个普通分组。"""
+    version, state = api.groups()
+    ident, items = ordinary(state, name)
+    print(f"将删除分组 {name!r}，内有 {len(items)} 只")
+    preview(items)
+    if not apply:
+        print(f"预检通过，未写入。确认后加 --apply --backup 新文件.json --expect {len(items)}")
+        return
+    initial = back_up(api, state, backup, len(items), expect)
+    others = {k: v for k, v in state.items() if k != name}
+    with progress(name, []):
+        api.delete(ident, version)
+        _, state = api.groups()
+        check(name not in state and ident not in {i for i, _ in state.values()}, "分组仍然存在，不自动重试")
+        check(state == others, "其他分组发生变化，已停止")
+        check(initial <= api.stocks(), "默认自选与原清单不符，已停止")
+    print(repr(name), "已删除，其他分组和默认自选已核对")
+
+
+def screen(question):
+    """用同花顺动态板块接口按自然语言选股，不携带登录会话。返回股票和条件理解结果。"""
+    with requests.Session() as http:
+        http.trust_env = False
+        try:
+            response = http.get(
+                "https://apigate.10jqka.com.cn/d/platform/dynamicplate/stocks/self/v2/select",
+                params={"query": question, "num": "10000"},
+                headers=DATA_HEADERS,
+                allow_redirects=False,
+                timeout=20,
+                stream=True,
+            )
+            if response.status_code != 200:
+                response.close()
+                if response.status_code in (403, 429):
+                    raise Limited("选股接口限流，请过一段时间再试")
+                raise Stop("选股接口暂时不可用，请稍后再试")
+            obj = json.loads(bounded(response))
+        except (requests.RequestException, ValueError):
+            raise Stop("选股接口连接失败") from None
+    try:
+        check(obj["status_code"] == 0, "接口无法理解该条件，请换一种说法")
+        found = [(str(row["code"]), str(row["market"])) for row in obj["data"]["codes"]]
+        check(len(found) < 10000, "命中达到 10000 只的上限，结果可能不完整，请增加条件")
+        return list(dict.fromkeys(found)), [str(x) for x in obj["data"].get("chunks_info") or []]
+    except (KeyError, TypeError):
+        raise Stop("选股结果格式异常") from None
+
+
+def screen_main(argv):
+    parser = Parser(prog="ths screen", description="按自然语言条件选股，指定分组时需要登录", allow_abbrev=False)
+    parser.add_argument("question", help="条件，例如：市盈率小于15 近5日涨幅大于5%% 非ST")
+    parser.add_argument("--group", help="只看这个手机分组中的股票，默认自选填「我的自选」")
+    parser.add_argument("--limit", type=int, default=50, help="最多显示多少只，默认 50")
+    parser.add_argument("--save", type=Path, help="把支持导入的股票保存为新的 .txt 清单")
+    args = parser.parse_args(argv)
+    if not args.question.strip() or args.limit < 1:
+        parser.error("条件为空或数量无效")
+    if args.save and not new_file(args.save, ".txt"):
+        parser.error("请指定已有目录中不存在的 .txt 文件")
+    account, password = credentials()
+    api = Client()
+    try:
+        found, conditions = screen(args.question)
+        print("条件理解：")
+        for text in conditions:
+            print(" ", text)
+        if args.group:
+            sign_in(api, account, password)
+            found = inside(api, args.group, found)
+            print(f"显示前 {min(len(found), args.limit)} 只")
+        else:
+            print(f"命中 {len(found)} 只，显示前 {min(len(found), args.limit)} 只")
+        shown = found[: args.limit]
+        quotes, quoted = fetch_quotes(shown)
+        for key in shown:
+            name, now = quotes.get(key, (None, None))
+            print(f"  {key[0]:<8} {key[1]:<4} {'-' if now is None else now!s:<10} {name or '-'}")
+        if not quoted:
+            print("部分名称和现价未获取，请稍后重试", file=sys.stderr)
+        if args.save:
+            codes = [code for code, market_id in found if importable(code, market_id)]
+            check(codes, "没有可保存的股票")
+            write_new(args.save, "\n".join(codes) + "\n")
+            print(f"已保存 {len(codes)} 只，略过 {len(found) - len(codes)} 只不支持导入的品种")
+        return int(not quoted)
+    except Stop as exc:
+        print(str(exc), file=sys.stderr)
+    except (KeyboardInterrupt, Exception):  # noqa: BLE001 认证异常可能包含会话信息
+        print("已停止，选股或保存未完成", file=sys.stderr)
+    finally:
+        api.http.close()
+    return 2
+
+
+def inside(api, name, found):
+    """只保留分组中的股票，顺序与分组一致。"""
+    if name == "我的自选":
+        items = api.stock_list()
+    else:
+        groups = dict(members(api.groups()[1]))
+        check(name in groups, f"手机上没有分组 {name!r}")
+        items = groups[name]
+        check(items is not None, f"{name!r} 是动态组，未查询成员")
+    hits = set(map(same, found))
+    result = [key for key in items if same(key) in hits]
+    print(repr(name), f"共 {len(items)} 只，命中 {len(result)} 只")
+    return result
+
+
+def importable(code, market_id):
+    try:
+        return (code, market(code)) == same((code, market_id))
+    except Stop:
+        return False
+
+
+def new_file(path, suffix):
+    return path.suffix.lower() == suffix and not path.exists() and path.parent.is_dir()
+
+
+def write_new(path, text):
+    """只写新文件，仅本人可读写。"""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(text)
+
+
+SNAPSHOT = {"format": "ths-favorite-snapshot", "version": 1}
+
+
+def capture(api, groups=None):
+    """读取默认自选和全部分组，动态组不含成员。"""
+    groups = api.groups()[1] if groups is None else groups
+    return {
+        **SNAPSHOT,
+        "saved_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "stocks": api.stock_list(),
+        "groups": [{"id": ident, "name": name, "members": None if is_dynamic(ident) else items}
+                   for name, (ident, items) in groups.items()],
+    }
+
+
+def save(api, path, groups=None):
+    """保存快照并读回核对，返回快照内容。"""
+    data = capture(api, groups)
+    text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
+    write_new(path, text)
+    check(json.loads(json.dumps(load_snapshot(path))) == json.loads(text), "快照或备份回读不一致，已停止")
+    return data
+
+
+def load_snapshot(path):
+    def pairs(rows):
+        check(isinstance(rows, list))
+        for row in rows:
+            check(isinstance(row, list) and len(row) == 2 and all(isinstance(x, str) for x in row)
+                  and re.fullmatch(r"[^|,\s]+", row[0]) and re.fullmatch(r"[0-9]+", row[1]))
+        return [tuple(row) for row in rows]
+
+    try:
+        check(path.stat().st_size <= 4_000_000)
+        data = json.loads(path.read_text("utf-8"))
+        check({key: data[key] for key in SNAPSHOT} == SNAPSHOT)
+        datetime.fromisoformat(data["saved_at"])
+        data["stocks"] = pairs(data["stocks"])
+        check(isinstance(data["groups"], list))
+        for group in data["groups"]:
+            check(group["id"] and group["name"] and all(isinstance(group[k], str) for k in ("id", "name")))
+            check(is_dynamic(group["id"]) == (group["members"] is None))
+            group["members"] = None if group["members"] is None else pairs(group["members"])
+        for key in ("id", "name"):
+            check(len({group[key] for group in data["groups"]}) == len(data["groups"]))
+        return data
+    except (Stop, OSError, ValueError, KeyError, TypeError):
+        raise Stop("快照或备份文件无效或已损坏") from None
+
+
+def changes(old, new):
+    """比较两份快照的默认自选和分组。分组按编号对应，改名不算新建。返回名称是否全部取得。"""
+    print("旧", old["saved_at"], "新", new["saved_at"])
+    before, after = ({group["id"]: group for group in data["groups"]} for data in (old, new))
+    parts = [("默认自选", old["stocks"], new["stocks"])]
+    notes = []
+    for ident, group in after.items():
+        past = before.get(ident)
+        if past is None:
+            count = "动态组" if group["members"] is None else f"共 {len(group['members'])} 只"
+            notes.append(f"{group['name']!r} 新分组，{count}")
+            past = {"name": group["name"], "members": []}
+        elif past["name"] != group["name"]:
+            notes.append(f"{past['name']!r} 改名为 {group['name']!r}")
+        if group["members"] is not None and past["members"] is not None:
+            parts.append((repr(group["name"]), past["members"], group["members"]))
+    for ident, group in before.items():
+        if ident not in after:
+            count = "动态组" if group["members"] is None else f"原有 {len(group['members'])} 只"
+            notes.append(f"{group['name']!r} 已删除，{count}")
+            parts.append((repr(group["name"]), group["members"] or [], []))
+    parts = [(name, missing(right, left), missing(left, right)) for name, left, right in parts]
+    parts = [part for part in parts if part[1] or part[2]]
+    for note in notes:
+        print(note)
+    if not notes and not parts:
+        print("没有变化")
+    quotes, complete = fetch_quotes([key for _, added, removed in parts for key in (*added, *removed)])
+    for name, added, removed in parts:
+        print(name, f"新增 {len(added)}，移出 {len(removed)}")
+        for sign, keys in ("+", added), ("-", removed):
+            for key in keys:
+                print(f"  {sign} {key[0]:<8} {key[1]:<4} {quotes.get(key, ('-',))[0]}")
+    if not complete:
+        print("部分名称未获取，请稍后重试", file=sys.stderr)
+    return complete
+
+
+def credentials():
+    """取出账号并立即从环境变量中清除。"""
+    os.environ.pop("SSLKEYLOGFILE", None)
+    return os.environ.pop("THS_USERNAME", ""), os.environ.pop("THS_PASSWORD", "")
+
+
+def sign_in(api, account, password):
+    check(account and password, "缺少本机同花顺账号配置")
+    api.login(api.key(), account, password)
 
 
 # 与上游 config.py 的自选数据协议保持一致。认证请求单独处理。
@@ -400,14 +998,22 @@ class Client:
                 "POST",
                 "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/group/v1/add",
             ),
-            "add": (
+            "append": (
                 "POST",
-                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/content/v1/add",
+                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/content/v1/batch_modify",
+            ),
+            "remove": (
+                "POST",
+                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/content/v1/delete",
+            ),
+            "delete": (
+                "POST",
+                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/group/v1/delete",
             ),
         }
         check(action in routes, "拒绝未授权操作")
         method, url = routes[action]
-        kwargs = {"params" if method == "GET" else "data": data}
+        kwargs = {"params" if method == "GET" else "json" if action == "append" else "data": data}
         r = self.http.request(
             method,
             url,
@@ -422,15 +1028,12 @@ class Client:
     def request(self, action, data):
         obj = json.loads(self.send(action, data))
         check(isinstance(obj, dict))
-        if action in ("new", "add"):
+        if action in ("new", "append", "remove", "delete"):
             check(obj.get("status_code") == 0, "服务端未确认写入，请先回读")
         return obj
 
-    def raw_groups(self):
-        return self.request("groups", {"from": "sjcg_gphone", "types": "0,1"})
-
     def groups(self):
-        return decode(self.raw_groups())
+        return decode(self.request("groups", {"from": "sjcg_gphone", "types": "0,1"}))
 
     def stock_list(self):
         obj = self.request("stocks", {})
@@ -452,17 +1055,32 @@ class Client:
             {"name": name, "type": "0", "version": version, "from": "sjcg_gphone"},
         )
 
-    def add(self, ident, code, version):
+    def append(self, ident, pairs, version):
+        codes, markets = ("|".join(part) + "|" for part in zip(*pairs, strict=True))
         self.request(
-            "add",
+            "append",
             {
-                "id": ident,
-                "content": code + "," + market(code),
-                "num": "1",
-                "version": version,
                 "from": "sjcg_gphone",
+                "version": version,
+                "info_list": [
+                    {
+                        "id": ident,
+                        "add_num": len(pairs),
+                        "add_content": f"{codes},{markets}",
+                        "delete_content": "",
+                    }
+                ],
             },
         )
+
+    def remove(self, ident, key, version):
+        self.request(
+            "remove",
+            {"id": ident, "content": ",".join(key), "num": "1", "version": version, "from": "sjcg_gphone"},
+        )
+
+    def delete(self, ident, version):
+        self.request("delete", {"ids": ident, "version": version, "from": "sjcg_gphone"})
 
     def _post_login(self, url, params, step):
         try:
@@ -638,57 +1256,111 @@ class Parser(argparse.ArgumentParser):
 
 
 def main(argv=None):
-    parser = Parser(description=__doc__, allow_abbrev=False)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["screen"]:
+        return screen_main(argv[1:])
+    parser = Parser(description=__doc__, allow_abbrev=False,
+                    epilog="另有 ths screen 条件，按自然语言选股，详见 ths screen --help")
     parser.add_argument("module", choices=["groups"])
-    parser.add_argument("command", choices=["preflight", "list", "diff", "import", "verify"])
+    parser.add_argument("command", choices=["preflight", "list", "diff", "append", "import", "verify",
+                                            "snapshot", "changes", "remove", "delete"])
     parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument("--anchor", help="已有的手机分组，导入时必填")
-    parser.add_argument("--apply", action="store_true", help="仅允许向新建的分组追加")
+    parser.add_argument("--apply", action="store_true", help="实际写入或删除，默认只预检")
+    parser.add_argument("--backup", type=Path, help="remove 和 delete 写入前保存快照的新文件")
+    parser.add_argument("--expect", type=int, help="remove 和 delete 预览中显示的数量，不一致时停止")
     parser.add_argument(
         "--details", action="store_true", help="list 显示成员、名称、现价和加入自选的记录"
     )
     parser.add_argument("--xlsx", type=Path, help="list 导出到新的 Excel 文件")
+    parser.add_argument("--quotes", action="store_true", help="明细和导出增加今日涨跌幅、成交额、市值等")
+    parser.add_argument("--adjust", action="store_true", help="明细和导出按前复权计算涨跌幅，查询较慢")
+    parser.add_argument("--to", type=Path, help="changes 与另一份快照比较，默认与当前账号比较")
     parser.add_argument("--anonymous", action="store_true", help="导出时忽略自定义作者")
-    parser.add_argument("--group", help="diff 使用文本清单时指定手机分组名，默认用文件名")
+    parser.add_argument("--group", help="分组名。文本清单默认用文件名，快照和删除时必填")
     args = parser.parse_args(argv)
     full = args.details or args.xlsx
     if (full or args.anonymous) and (args.command != "list" or args.anchor):
         parser.error("明细和导出仅用于不带 --anchor 的 list")
-    if args.xlsx and (
-        args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists() or not args.xlsx.parent.is_dir()
-    ):
+    if (args.quotes or args.adjust) and not full:
+        parser.error("--quotes 和 --adjust 需要与 --details 或 --xlsx 合用")
+    if args.command in ("snapshot", "changes") and (not args.archive or args.anchor or args.group):
+        parser.error("请指定快照文件")
+    if args.command == "snapshot" and not new_file(args.archive, ".json"):
+        parser.error("请指定已有目录中不存在的 .json 文件")
+    if args.to and args.command != "changes":
+        parser.error("--to 仅用于 changes")
+    if args.xlsx and not new_file(args.xlsx, ".xlsx"):
         parser.error("请指定已有目录中不存在的 .xlsx 文件")
-    if args.command == "diff" and (not args.archive or args.anchor):
-        parser.error("diff 需要清单文件，不使用 --anchor")
-    if args.group and (args.command != "diff" or args.archive.suffix.lower() != ".txt"):
-        parser.error("--group 仅用于 diff 的文本清单")
-    if args.apply and args.command != "import":
-        parser.error("仅 import 支持 --apply")
+    existing = args.command in ("diff", "append")
+    if existing and (not args.archive or args.anchor):
+        parser.error("diff 和 append 需要清单文件，不使用 --anchor")
+    removing = args.command in ("remove", "delete")
+    suffix = args.archive.suffix.lower() if args.archive else ""
+    if removing and (not args.group or args.anchor or suffix != (".txt" if args.command == "remove" else "")):
+        parser.error("remove 需要 .txt 清单和 --group，delete 只需要 --group")
+    if args.command == "delete" and args.archive:
+        parser.error("delete 不使用清单文件")
+    if (args.backup or args.expect is not None) and not (removing and args.apply):
+        parser.error("--backup 和 --expect 仅用于 remove 和 delete 的 --apply")
+    if removing and args.apply and (args.expect is None or not args.backup or not new_file(args.backup, ".json")):
+        parser.error("删除前请用 --backup 指定新的 .json 文件，并用 --expect 填写预览中的数量")
+    if args.group and not removing and (args.command == "list" or suffix not in (".txt", ".json")):
+        parser.error("--group 仅用于文本清单、快照和删除")
+    if suffix == ".json" and args.command not in ("snapshot", "changes") and not args.group:
+        parser.error("使用快照时请用 --group 指定分组")
+    if args.apply and args.command not in ("import", "append", "remove", "delete"):
+        parser.error("该命令不支持 --apply")
     if args.command in ("import", "verify") and not (args.archive and args.anchor):
         parser.error("请指定分组压缩包及 --anchor 旧组名称")
-    os.environ.pop("SSLKEYLOGFILE", None)
-    account = os.environ.pop("THS_USERNAME", "")
-    password = os.environ.pop("THS_PASSWORD", "")
+    account, password = credentials()
     api = Client()
     try:
-        if args.command == "diff":
-            plan = load_lists(args.archive, args.group)
-        else:
-            plan = load(args.archive) if args.archive else {}
+        if args.command == "changes":
+            old = load_snapshot(args.archive)
+            if args.to:
+                return int(not changes(old, load_snapshot(args.to)))
+            sign_in(api, account, password)
+            return int(not changes(old, capture(api)))
+        if args.command == "snapshot":
+            sign_in(api, account, password)
+            data = save(api, args.archive)
+            print(f"已保存默认自选 {len(data['stocks'])} 只、分组 {len(data['groups'])} 个")
+            return 0
+        if removing:
+            rows = []
+            if args.command == "remove":
+                check(args.archive.stat().st_size < 65536, "清单超过 64 KiB")
+                rows = parse_codes(args.archive.read_bytes(), anything=True)
+            sign_in(api, account, password)
+            if args.command == "remove":
+                remove(api, args.group, rows, args.apply, args.backup, args.expect)
+            else:
+                delete(api, args.group, args.apply, args.backup, args.expect)
+            return 0
+        plan = load_lists(args.archive, args.group, existing=existing) if args.archive else {}
+        if not existing:
             for name, codes in plan.items():
                 print(name, len(codes), "条", flush=True)
-        key = api.key()
+        plan = resolve(plan)
+        if not existing:
+            repeated = Counter(same(key) for keys in plan.values() for key in keys)
+            shared = sum(count > 1 for count in repeated.values())
+            if shared:
+                print(f"提示：{shared} 只股票同时出现在多个分组", flush=True)
         if args.command == "preflight":
+            api.key()
             print("登录公钥已验证格式，未登录，未写入")
             return 0
-        check(account and password, "缺少本机同花顺账号配置")
-        api.login(key, account, password)
+        sign_in(api, account, password)
         del password, account
         if args.command == "diff":
             return int(not diff(api, plan))
+        if args.command == "append":
+            append(api, plan, args.apply)
+            return 0
         if args.command == "list":
-            raw = api.raw_groups()
-            _, groups = decode(raw)
+            _, groups = api.groups()
             print("分组接口返回", len(groups), "组")
             if args.anchor:
                 print("旧组匹配", args.anchor in groups)
@@ -707,12 +1379,11 @@ def main(argv=None):
             print("默认自选", len(stocks), "条")
             if not full:
                 for name, (ident, items) in groups.items():
-                    dynamic = ident.startswith("1_")
-                    print(repr(name), "动态组，未查询成员" if dynamic else len(items))
+                    print(repr(name), "动态组，未查询成员" if is_dynamic(ident) else len(items))
                 return int(not groups)
-            result = [("我的自选", stocks), *members(raw)]
+            result = [("我的自选", stocks), *members(groups)]
             keys = [key for _, items in result for key in items or []]
-            facts = Facts(api, keys)
+            facts = Facts(api, keys, quotes=args.quotes, adjusted=args.adjust)
             if args.details:
                 show(result, facts)
             if args.xlsx:
@@ -724,13 +1395,7 @@ def main(argv=None):
             return int(not (complete and facts.complete))
         state = sync(api, plan, args.anchor, args.apply)
         if args.command == "verify" or args.apply:
-            check(
-                all(
-                    n in state and Counter(state[n][1]) == Counter(cs)
-                    for n, cs in plan.items()
-                ),
-                "尚有分组未完成",
-            )
+            check(matches(state, plan), "尚有分组未完成")
             print("全部目标组成员核对通过")
             return 0
         print("预检通过，未写入")

@@ -22,7 +22,7 @@
 <rect x="776" y="135" width="214" height="166" rx="18" fill="#FFEDD2" stroke="#EAB467" stroke-width="2"/>
 <text x="798" y="173" font-size="20" font-family="Menlo,monospace" font-weight="700" fill="#924D10" text-anchor="start">import --apply</text>
 <text x="798" y="220" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">创建并追加</text>
-<text x="798" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">逐只回读并核对</text>
+<text x="798" y="263" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">逐批回读并核对</text>
 <path d="M993 218 H1015 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="1020" y="135" width="214" height="166" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
 <text x="1042" y="173" font-size="20" font-family="Menlo,monospace" font-weight="700" fill="#C51929" text-anchor="start">verify</text>

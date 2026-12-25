@@ -177,6 +177,43 @@ class ReadOnly(unittest.TestCase):
                                          {"code": str(i), "market": 33} for i in range(1000)]}})]
         self.assertIsNone(ths.read(self.http)[1][1])
 
+    def read_groups(self, rows, plate=None):
+        self.http.get.side_effect = [response({"errorCode": 0, "result": []}),
+                                     response({"status_code": 0, "data": {"group_list": rows}}), response(plate)]
+        return ths.read(self.http)[1:]
+
+    def test_refused_dynamic_query_is_incomplete(self):
+        plate = {"status_code": -100, "data": {"codes": []}}
+        self.assertEqual(self.read_groups(self.groups[1:], plate), [("行业", None)])
+
+    def test_blank_question_falls_back_to_attrs(self):
+        self.assertEqual(ths.condition({"question": " ", "attrs": '{"question":"条件"}'}), "条件")
+
+    def test_mismatched_markets_are_incomplete(self):
+        for content in ("600000|000001|,17|", "600000|,17|33|", "600000"):
+            with self.subTest(content):
+                self.assertEqual(self.read_groups([{"id": "0_1", "name": "甲", "content": content}]), [("甲", None)])
+
+    def test_duplicate_groups_stop(self):
+        for other in ({"id": "0_1", "name": "乙"}, {"id": "0_2", "name": "甲"}):
+            with self.subTest(other), self.assertRaises(ths.QueryError):
+                self.read_groups([{"id": "0_1", "name": "甲"}, other])
+
+    def test_credentials_removed_before_browser_starts(self):
+        import os
+        from unittest.mock import patch
+
+        left = []
+
+        def login():
+            left.append({"THS_USERNAME", "THS_PASSWORD"} & set(os.environ))
+            raise ths.QueryError("停止")
+
+        with patch("sys.argv", ["ths"]), patch("ths.login", login), \
+                patch.dict("os.environ", {"THS_USERNAME": "sample", "THS_PASSWORD": "sample"}):
+            self.assertEqual(ths.main(), 2)
+        self.assertEqual(left, [set()])
+
     def test_zero_groups(self):
         self.http.get.side_effect = [response({"errorCode": 0, "result": [{"code": "001", "marketid": 33}]}),
                                      response({"status_code": 0, "data": {"ids": "", "group_list": []}})]

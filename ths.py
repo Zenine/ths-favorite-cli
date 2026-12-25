@@ -150,7 +150,20 @@ class Snapshot:
         return data
 
 
-def fetch(http, key, name=""):
+def condition(row):
+    """动态组的原始选股条件保存在 attrs 的 question 中，扩展只回传该字段。"""
+    value, attrs = row.get("question"), row.get("attrs")
+    if isinstance(attrs, str):
+        try:
+            attrs = json.loads(attrs)
+        except ValueError:
+            attrs = None
+    if not (isinstance(value, str) and value.strip()) and isinstance(attrs, dict):
+        value = attrs.get("question")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def fetch(http, key, name="", query=""):
     if key not in ROUTES:
         raise ValueError("拒绝未授权接口")
     if isinstance(http, Snapshot):
@@ -159,7 +172,7 @@ def fetch(http, key, name=""):
     if key == "分组":
         params = {"from": "sjcg_gphone", "types": "0,1"}
     elif key == "动态分组":
-        params = {"query": name, "num": "1000"}
+        params = {"query": query or name, "num": "1000"}
     if http is None:
         suffix = "?" + urlencode(params) if params else ""
         return receive_json(key, ROUTES[key] + suffix)
@@ -214,24 +227,28 @@ def read(http):
                 str(item).strip() and str(item).strip() not in actual for item in expected
             ):
                 raise QueryError("分组编号和返回明细不一致，无法确认分组")
+        if any(len({str(row[key]) for row in rows}) != len(rows) for key in ("id", "name")):
+            raise QueryError("分组名称或编号重复，无法确认分组")
         for row in rows:
             name = row["name"]
             if not isinstance(name, str) or not name:
                 raise ValueError
             if str(row["id"]).startswith("1_"):
+                query = condition(row)
+                if not query:
+                    print(f"动态组 {name!r} 没有返回选股条件，按组名查询，成员可能不准", file=sys.stderr)
                 try:
-                    data = fetch(http, "动态分组", name)
+                    data = fetch(http, "动态分组", name, query)
                     items = entries(data["data"]["codes"], "market")
-                    if len(items) >= 1000:
+                    if data.get("status_code", 0) != 0 or len(items) >= 1000:
                         items = None
                 except (QueryError, TypeError, ValueError, KeyError):
                     items = None
             else:
                 codes, _, markets = (row.get("content") or "").partition(",")
-                ids = markets.split("|")
-                items = [(code, ids[i] if i < len(ids) else "")
-                         for i, code in enumerate(codes.split("|")) if code]
-                if row.get("num") is not None and int(row["num"]) != len(items):
+                codes, markets = ([x for x in part.split("|") if x] for part in (codes, markets))
+                items = list(zip(codes, markets, strict=False))
+                if len(codes) != len(markets) or row.get("num") is not None and int(row["num"]) != len(items):
                     items = None
             output.append((name, items))
         return output
@@ -289,7 +306,8 @@ def open_login(page):
             for frame in window.frames:
                 try:
                     if frame.get_by_text(denied).first.is_visible():
-                        raise QueryError("点击登录后，登录页面拒绝访问，未发起自选查询")
+                        raise QueryError("点击登录后，登录页面拒绝访问，未发起自选查询。"
+                                         "可能是当前网络受限，可换网络或改用 ths groups list")
                     if frame.url.startswith((HOME, "https://upass.10jqka.com.cn/",
                                              "https://passport.10jqka.com.cn/")):
                         ready |= frame.locator(controls).first.is_visible()
@@ -303,12 +321,17 @@ def open_login(page):
 
 
 def login():
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import Error, sync_playwright
     with sync_playwright() as p:
         browser_env = {k: v for k, v in os.environ.items()
                        if not k.upper().endswith("_PROXY") and not k.upper().startswith("THS_")}
-        browser = p.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True,
-                                    env=browser_env)
+        try:
+            browser = p.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True,
+                                        env=browser_env)
+        except Error as err:
+            if "is not found" in str(err):
+                raise QueryError("未找到 Chrome，请先安装，或改用 ths groups list") from None
+            raise
         try:
             ctx = browser.new_context(accept_downloads=False)
             page = ctx.new_page()
@@ -350,7 +373,8 @@ def main():
                       or not args.xlsx.parent.is_dir()):
         parser.error("请指定已有目录中不存在的 .xlsx 文件")
     for key in ("DEBUG", "PWDEBUG", "NODE_DEBUG", "NODE_OPTIONS", "SSLKEYLOGFILE",
-                "PLAYWRIGHT_NODEJS_PATH", "NODE_TLS_REJECT_UNAUTHORIZED"):
+                "PLAYWRIGHT_NODEJS_PATH", "NODE_TLS_REJECT_UNAUTHORIZED",
+                "THS_USERNAME", "THS_PASSWORD"):  # 本命令用不到账号，不传给浏览器子进程
         os.environ.pop(key, None)
     try:
         if args.chrome_auto:

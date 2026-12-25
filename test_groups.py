@@ -9,7 +9,7 @@ import groups as g
 
 class Demo:
     def __init__(self):
-        self.data = {"anchor": ("0_1", ["600000"])}
+        self.data = {"anchor": ("0_1", [("600000", "17")])}
         self.changes = []
 
     def groups(self):
@@ -18,41 +18,41 @@ class Demo:
         }
 
     def stocks(self):
-        return {"600000"}
+        return {("600000", "17")}
 
     def create(self, name, version):
         assert version == str(len(self.changes))
         self.data[name] = ("0_" + str(len(self.data) + 1), [])
         self.changes.append(name)
 
-    def add(self, gid, code, version):
+    def append(self, gid, pairs, version):
         assert version == str(len(self.changes))
-        next(v for i, v in self.data.values() if i == gid).insert(0, code)
-        self.changes.append(code)
+        next(v for i, v in self.data.values() if i == gid)[:0] = pairs
+        self.changes.append(pairs)
 
 
 class GroupTests(unittest.TestCase):
     def setUp(self):
         self.api = Demo()
-        self.plan = {"新组": ["600001", "000001"]}
+        self.plan = {"新组": g.keyed(["600001", "000001"])}
 
     def test_plan(self):
         with TemporaryDirectory() as t:
             p = Path(t) / "demo.zip"
             with zipfile.ZipFile(p, "w") as z:
                 z.writestr("新组.txt", "600001\r\n000001\r\n")
-            self.assertEqual(g.load(p), self.plan)
+            self.assertEqual(g.load(p), {"新组": ["600001", "000001"]})
             with zipfile.ZipFile(p, "a") as z:
-                z.writestr("其他.txt", "000001")
+                z.writestr("其他.txt", "000001\n000001")
             with self.assertRaises(g.Stop):
                 g.load(p)
 
     def test_create_add_verify_repeat(self):
         g.sync(self.api, self.plan, "anchor", True)
-        self.assertEqual(self.api.data["新组"][1], self.plan["新组"])
-        self.assertEqual(self.api.data["anchor"][1], ["600000"])
+        self.assertEqual(self.api.data["新组"][1], [("600001", "17"), ("000001", "33")])
+        self.assertEqual(self.api.data["anchor"][1], [("600000", "17")])
         g.sync(self.api, self.plan, "anchor", True)
-        self.assertEqual(len(self.api.changes), 3)
+        self.assertEqual(len(self.api.changes), 2)
 
     def test_dry_run(self):
         g.sync(self.api, self.plan, "anchor", False)
@@ -64,16 +64,16 @@ class GroupTests(unittest.TestCase):
         self.assertFalse(self.api.changes)
 
     def test_conflict(self):
-        self.api.data["新组"] = ("0_3", ["600009"])
+        self.api.data["新组"] = ("0_3", [("600009", "17")])
         with self.assertRaises(g.Stop):
             g.sync(self.api, self.plan, "anchor", True)
         self.assertFalse(self.api.changes)
 
     def test_no_retry_after_lost_write(self):
-        self.api.add = Mock()
+        self.api.append = Mock()
         with self.assertRaises(g.Stop):
             g.sync(self.api, self.plan, "anchor", True)
-        self.api.add.assert_called_once()
+        self.api.append.assert_called_once()
 
     def test_safe_response(self):
         for obj in (
@@ -92,16 +92,17 @@ class GroupTests(unittest.TestCase):
             api.create("示例", "4")
         self.assertFalse(api.http.request.call_args.kwargs["allow_redirects"])
         with self.assertRaises(g.Stop):
-            api.request("delete", {})
+            api.request("share", {})
         api.http.request.assert_called_once()
 
     def test_market(self):
         self.assertEqual(
-            [g.market(c) for c in ("600001", "688001", "000001", "300001")],
-            ["17", "17", "33", "33"],
+            [g.market(c) for c in ("600001", "688001", "689009", "000001", "300001", "302132", "510300", "159915", "920002")],
+            ["17", "17", "17", "33", "33", "33", "20", "36", "151"],
         )
-        with self.assertRaises(g.Stop):
-            g.market("not-a-stock")
+        for code in ("not-a-stock", "430047", "501018", "900901", "200002", "６００００1"):
+            with self.subTest(code), self.assertRaises(g.Stop):
+                g.market(code)
 
     def test_login_redirect(self):
         client = g.Client()
@@ -194,14 +195,14 @@ class ImportChecks(unittest.TestCase):
         api = Demo()
         api.stocks = Mock(side_effect=[{"000001"}, set()])
         with self.assertRaises(g.Stop):
-            g.sync(api, {"test": ["000001"]}, "anchor", True)
+            g.sync(api, {"test": g.keyed(["000001"])}, "anchor", True)
 
     def test_exact_replay(self):
         api = Demo()
-        plan = {"a": ["000001"], "b": ["000002", "600003"]}
+        plan = {"a": g.keyed(["000001"]), "b": g.keyed(["000002", "600003"])}
         g.sync(api, plan, "anchor", True)
         g.sync(api, plan, "anchor", True)
-        self.assertEqual(len(api.changes), 5)
+        self.assertEqual(len(api.changes), 4)
 
     def test_write_allowlist(self):
         api = g.Client()
@@ -210,7 +211,7 @@ class ImportChecks(unittest.TestCase):
         r.status_code = 200
         r.iter_content.return_value = [b'{"status_code": 0}']
         api.create("test", "3")
-        api.add("0_4", "600001", "4")
+        api.append("0_4", [("600001", "17"), ("000001", "33")], "4")
         a, b = api.http.request.call_args_list
         self.assertEqual(
             a.args,
@@ -223,17 +224,22 @@ class ImportChecks(unittest.TestCase):
             b.args,
             (
                 "POST",
-                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/content/v1/add",
+                "https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/content/v1/batch_modify",
             ),
         )
         self.assertEqual(
-            b.kwargs["data"],
+            b.kwargs["json"],
             {
                 "from": "sjcg_gphone",
-                "num": "1",
                 "version": "4",
-                "content": "600001,17",
-                "id": "0_4",
+                "info_list": [
+                    {
+                        "id": "0_4",
+                        "add_num": 2,
+                        "add_content": "600001|000001|,17|33|",
+                        "delete_content": "",
+                    }
+                ],
             },
         )
 

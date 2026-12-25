@@ -5,6 +5,16 @@ function isLocal(url) {
   return /^http:\/\/127\.0\.0\.1:[0-9]{4,5}\/ths-readonly$/.test(url);
 }
 
+// 动态组的原始选股条件在 attrs 的 question 中，其余属性不回传。
+function condition(attrs) {
+  try {
+    const value = (typeof attrs === 'string' ? JSON.parse(attrs) : attrs)?.question;
+    return typeof value === 'string' ? value.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 async function collect(request) {
   async function get(url) {
     const response = await request(url, {
@@ -19,13 +29,15 @@ async function collect(request) {
   if (stock.errorCode !== 0 || !Array.isArray(stock.result)) throw Error('stocks');
   const raw = await get('https://ugc.10jqka.com.cn/optdata/selfgroup/open/api/group/v1/query?from=sjcg_gphone&types=0%2C1');
   if (raw.status_code !== 0 || !Array.isArray(raw.data?.group_list)) throw Error('groups');
-  const rows = raw.data.group_list.map(({id, name, content, num}) => ({id, name, content, num}));
+  const rows = raw.data.group_list.map(({id, name, content, num, attrs}) =>
+    ({id, name, content, num, question: condition(attrs)}));
   const dynamic = Object.create(null);
   for (const row of rows) {
     if (!String(row.id).startsWith('1_')) continue;
-    const params = new URLSearchParams({query: row.name, num: '1000'});
+    const params = new URLSearchParams({query: row.question || row.name, num: '1000'});
     try {
       const plate = await get('https://apigate.10jqka.com.cn/d/platform/dynamicplate/stocks/self/v2/select?' + params);
+      if (plate.status_code !== 0) throw Error('plate');
       dynamic[row.name] = {data: {codes: plate.data.codes.map(({market, code}) => ({market, code}))}};
     } catch {
       // 缺失的动态分组由命令行标记为不完整。

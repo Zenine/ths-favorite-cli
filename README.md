@@ -2,7 +2,7 @@
 
 # THS Favorite CLI
 
-用命令行读取同花顺自选股、导出 Excel，或把多份股票代码清单分别建成自选分组。**默认只读。只有 `ths groups import` 加上 `--apply` 才会新建分组并追加成员。** 工具不提供交易、删组、覆盖已有分组或修改默认自选的命令。
+用命令行读取同花顺自选股、导出 Excel，或把多份股票代码清单分别建成自选分组。**默认只读。只有 `import`、`append`、`remove`、`delete` 加上 `--apply` 才会改动分组。** 移除股票和删除分组前必须先备份。工具不提供交易、覆盖已有分组或修改默认自选的命令。
 
 [分组导入指南](docs/groups.md) · [浏览器与 Excel](docs/browser.md) · [架构与安全](docs/architecture.md) · [更新记录](CHANGELOG.md)
 
@@ -27,12 +27,18 @@ ths-readonly --help
 | 核对手机上的自建组 | `ths groups list` | 同花顺普通账号，无需 Chrome |
 | 查看成员、名称、现价和加入以来涨跌幅 | `ths groups list --details` | 同上 |
 | 对比选股清单和手机分组 | `ths groups diff 观察一.txt` | 同上 |
+| 向已有分组追加股票 | `ths groups append 观察一.txt` | 同上，加 `--apply` 才写入 |
+| 从分组移除股票 | `ths groups remove 移除.txt --group 观察一` | 同上，加 `--apply` 和备份才执行 |
+| 删除整个分组 | `ths groups delete --group 观察一` | 同上，加 `--apply` 和备份才执行 |
+| 用一句话选股 | `ths screen "市盈率小于15 近5日涨幅大于5%"` | 无需账号 |
+| 在自己的分组里选股 | `ths screen "未来30天解禁" --group 观察一` | 同花顺普通账号，只读 |
+| 保存分组快照，查看之后的变化 | `ths groups snapshot 旧.json`、`ths groups changes 旧.json` | 同上 |
 | 用账号导出表格 | `ths groups list --xlsx watchlist.xlsx` | 同上，新的文件名 |
 | 检查分组压缩包 | `ths groups preflight watchlist.zip` | 访问登录公钥接口，无需账号 |
 
 ## 第一次导入
 
-一个 UTF-8 文本文件对应一个新组。文件名去掉 `.txt` 后就是组名，每行填写一个六位沪深股票代码。把文本文件直接放入 ZIP 根目录。可先按[示例](docs/groups.md#准备清单)生成一份测试包。
+一个 UTF-8 文本文件对应一个新组。文件名去掉 `.txt` 后就是组名，每行填写一个六位代码或股票名称，支持沪深北股票和场内 ETF。把文本文件直接放入 ZIP 根目录。可先按[示例](docs/groups.md#准备清单)生成一份测试包。
 
 ![导入流程，从检查压缩包、核对旧组、预检，到显式写入和独立核验](docs/images/workflow.png)
 
@@ -51,7 +57,7 @@ ths groups import watchlist.zip --anchor "已有组名" --apply
 ths groups verify watchlist.zip --anchor "已有组名"
 ```
 
-同名普通组成员完全相同就跳过，动态组重名或成员不同则停止。新组逐只添加，每次添加后立即回读。**写入中断可能留下部分成员**，请先查明实际状态，再按[中断处理](docs/groups.md#中断处理)操作。
+同名普通组成员完全相同就跳过，动态组重名或成员不同则停止。新组每批最多添加 100 只，每批添加后立即回读。**写入中断可能留下空组或部分成员**，工具会提示停在哪个分组，请先查明实际状态，再按[中断处理](docs/groups.md#中断处理)操作。
 
 ## 两种入口如何配合
 

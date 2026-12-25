@@ -29,11 +29,11 @@
 <rect x="455" y="409" width="357" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
 <text x="478" y="460" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">核对后增量导入</text>
 <text x="478" y="509" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">检查旧组、同名组和版本</text>
-<text x="478" y="548" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">显式写入后逐只回读</text>
+<text x="478" y="548" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">显式写入后逐批回读</text>
 <path d="M827 494 H882 m-10 -8 l10 8 -10 8" fill="none" stroke="#C51929" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="899" y="409" width="333" height="175" rx="18" fill="#FFFFFF" stroke="#EAD3C9" stroke-width="2"/>
 <text x="922" y="460" font-size="27" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="700" fill="#410E19" text-anchor="start">同花顺分组服务</text>
-<text x="922" y="509" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">查询、创建和追加</text>
-<text x="922" y="548" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">不删除、不覆盖旧组</text>
+<text x="922" y="509" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">查询、写入和删除</text>
+<text x="922" y="548" font-size="21" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="500" fill="#624F4C" text-anchor="start">删除前先备份，不覆盖旧组</text>
 <text x="52" y="634" font-size="22" font-family="Helvetica Neue,PingFang SC,Heiti SC,sans-serif" font-weight="600" fill="#C51929" text-anchor="start">普通查询找不到指定旧组时，才尝试 multiStorage 下载。下载结果仅供核对，不能触发写入。</text>
 </svg>

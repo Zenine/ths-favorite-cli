@@ -17,7 +17,7 @@ import ths
 
 STOCKS = {"errorCode": 0, "result": [{"code": "000001", "marketid": 33}]}
 GROUPS = {"status_code": 0, "data": {"ids": "0_1,1_2", "group_list": [
-    {"id": "0_1", "name": "普通", "content": "600000|,17|", "num": 1}, {"id": "1_2", "name": "动态"}]}}
+    {"id": "0_1", "name": "普通", "content": "600000|,17|", "num": 1}, {"id": "1_2", "name": "动态", "attrs": '{"question":"市盈率小于15"}'}]}}
 PLATE = {"data": {"codes": [{"code": "300001", "market": "33"}]}}
 
 
@@ -77,6 +77,8 @@ class ManualPages(unittest.TestCase):
                     self.assertEqual(status, 200)
                     self.assertIn(f"<h1>{title}</h1>", page)
                     self.assertIn("https://", page)
+                    if title == "动态分组":
+                        self.assertIn(urlencode({"query": "市盈率小于15"}), page)
                     self.assertEqual(headers["Cache-Control"], "no-store")
                     self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
                     self.assertEqual(self.send(port, body=urlencode({"data": json.dumps(data)}),
@@ -161,7 +163,42 @@ class MainTests(unittest.TestCase):
             self.assertEqual(notes, ["", "空组", "未获取"])
 
 
+class DynamicTests(unittest.TestCase):
+    def query(self, **fields):
+        group = {"id": "1_2", "name": "组名", **fields}
+        http, err = Mock(), io.StringIO()
+        packets = STOCKS, {"status_code": 0, "data": {"group_list": [group]}}, PLATE
+        http.get.side_effect = [Mock(status=200, json=Mock(return_value=x)) for x in packets]
+        with contextlib.redirect_stderr(err):
+            result = ths.read(http)
+        self.assertEqual(result[1], ("组名", [("300001", "33")]))
+        return http.get.call_args.kwargs["params"]["query"], err.getvalue()
+
+    def test_uses_original_condition(self):
+        for fields in ({"attrs": '{"question":"原始条件"}'}, {"attrs": {"question": "原始条件"}},
+                       {"question": "原始条件"}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.query(**fields), ("原始条件", ""))
+
+    def test_warns_when_condition_missing(self):
+        for fields in ({}, {"attrs": '{"question":""}'}, {"attrs": "not-json"}, {"attrs": "[]"}):
+            with self.subTest(fields=fields):
+                query, warning = self.query(**fields)
+                self.assertEqual(query, "组名")
+                self.assertIn("成员可能不准", warning)
+
+
 class LoginTests(unittest.TestCase):
+    def test_missing_chrome_is_explained(self):
+        from playwright.sync_api import Error
+        with patch("playwright.sync_api.sync_playwright") as runner:
+            launch = runner.return_value.__enter__.return_value.chromium.launch
+            launch.side_effect = Error("Chromium distribution 'chrome' is not found at /opt/x")
+            code, _, err = run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("未找到 Chrome", err)
+        self.assertNotIn("/opt/x", err)
+
     def test_login_reads_with_browser_session(self):
         replies = [Mock(status=200, json=Mock(return_value=x)) for x in (STOCKS, GROUPS, PLATE)]
         with patch("playwright.sync_api.sync_playwright") as runner, patch("ths.open_login"), \
