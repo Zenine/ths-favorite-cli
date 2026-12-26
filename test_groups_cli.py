@@ -592,6 +592,15 @@ class CommandTests(unittest.TestCase):
         code, lines = self.diff_lines(self.archive({"旧组.txt": "600000"}, "market.zip"))
         self.assertEqual([line[:3] for line in lines], [["+", "600000", "17"], ["-", "600000", "20"]])
 
+    def test_diff_default_stocks(self):
+        self.service.stocks = ["600000", "600001"]
+        code, lines = self.diff_lines(self.text("600000\n000001"), "--group", "我的自选")
+        self.assertEqual(code, 0)
+        self.assertNotIn("没有此分组", self.output)
+        self.assertIn("'我的自选' 清单 2 只，分组 2 只，新增 1，保留 1，移出 1", self.output)
+        self.assertEqual([line[:2] for line in lines], [["+", "000001"], ["=", "600000"], ["-", "600001"]])
+        self.assertFalse(self.service.writes())
+
     def test_diff_dynamic_group_is_incomplete(self):
         code, lines = self.diff_lines(self.archive({"动态组.txt": "600000"}, "dynamic.zip"))
         self.assertEqual((code, lines), (1, []))
@@ -1191,6 +1200,21 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.remove("600000\n600001\n600002", backup="备份2.json"), 0)
         self.assertEqual(self.service.members("旧组"), [])
 
+    def test_remove_checks_default_stocks_after_first_write(self):
+        self.service.groups[0][2] = ["600000", "600001", "600002"]
+        reply = self.service.reply
+
+        def cascade(path, form, cookies):
+            result = reply(path, form, cookies)
+            if path == REMOVE:
+                self.service.stocks.clear()
+            return result
+
+        self.service.reply = cascade
+        self.assertEqual(self.remove("600000\n600001\n600002", expect="3"), 2)
+        self.assertRegex(self.output, r"默认自选.*已完成：'600000'。")
+        self.assertEqual(self.service.writes(), [REMOVE])
+
     def test_remove_stops_when_something_else_changes(self):
         reply = self.service.reply
         for label, change in (("其他分组发生变化", lambda: self.service.groups[1].__setitem__(1, "改名")),
@@ -1353,6 +1377,42 @@ class CommandTests(unittest.TestCase):
         plain.write_text("not a zip")
         self.assertEqual(self.run_cli("preflight", str(plain)), 2)
         self.assertEqual(self.run_cli("preflight", str(self.folder / "absent.zip")), 2)
+        self.assertFalse(self.service.log)
+
+    def test_unreadable_local_files_are_explained(self):
+        plain, gbk = self.folder / "plain.zip", self.folder / "gbk.txt"
+        plain.write_text("not a zip")
+        gbk.write_bytes("浦发银行".encode("gbk"))
+        absent = str(self.folder / "absent.txt")
+        for args, expected in ((["preflight", str(plain)], "压缩包"), (["preflight", str(gbk)], "UTF-8"),
+                               (["preflight", absent], "找不到文件"), (["diff", absent], "找不到文件"),
+                               (["remove", absent, "--group", "旧组"], "找不到文件"),
+                               (["remove", str(gbk), "--group", "旧组"], "UTF-8")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli(*args), 2)
+                self.assertIn(expected, self.output)
+                self.assertNotIn("原始错误已隐藏", self.output)
+                self.assertNotIn(str(self.folder), self.output)
+        self.assertFalse(self.service.log)
+
+    def test_cancel_and_hidden_errors_after_login(self):
+        for error, expected in ((KeyboardInterrupt(), "已取消"), (OSError("private-value"), "原始错误已隐藏")):
+            with self.subTest(error=error), patch.object(g.Client, "groups", side_effect=error):
+                self.assertEqual(self.run_cli("diff", self.text("600000"), "--group", "旧组"), 2)
+                self.assertIn(expected, self.output)
+                self.assertNotIn("private-value", self.output)
+
+    def test_argument_hints_are_shown(self):
+        for args, expected in ((["groups", "delete", "--group", "旧组", "--apply"], "--backup"),
+                               (["groups", "list", self.zip], "list 不使用清单文件"),
+                               (["groups", "preflight"], "preflight 需要清单文件"),
+                               (["groups", "preflight", self.zip, "--anchor", "旧组"], "preflight 需要清单文件"),
+                               (["screen", " "], "条件为空")):
+            err = io.StringIO()
+            with self.subTest(args=args), redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                g.main(args)
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn(expected, err.getvalue())
         self.assertFalse(self.service.log)
 
     def test_invalid_arguments(self):

@@ -10,7 +10,7 @@ input{border:1px solid #bbada8}button{background:#ba1025;color:white;border:0;fo
 <h1>自选股只读查询</h1>
 <form autocomplete="off">
 <label>请粘贴本次终端显示的配对码
-<input type="password" autocomplete="off" required pattern="[a-f0-9]{32}" maxlength="32"></label>
+<input type="password" autocomplete="off" required pattern="\s*[a-f0-9]{32}\s*"></label>
 <button>配对并读取自选股</button>
 </form>
 <output aria-live="polite">只在此处输入配对码，无需账号或密码。</output>

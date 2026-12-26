@@ -16,9 +16,9 @@ function condition(attrs) {
 }
 
 async function collect(request) {
-  async function get(url) {
+  async function get(url, credentials = 'include') {
     const response = await request(url, {
-      method: 'GET', credentials: 'include', redirect: 'error', cache: 'no-store',
+      method: 'GET', credentials, redirect: 'error', cache: 'no-store',
       referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000)
     });
     if (!response.ok) throw Error('query');
@@ -36,7 +36,7 @@ async function collect(request) {
     if (!String(row.id).startsWith('1_')) continue;
     const params = new URLSearchParams({query: row.question || row.name, num: '1000'});
     try {
-      const plate = await get('https://apigate.10jqka.com.cn/d/platform/dynamicplate/stocks/self/v2/select?' + params);
+      const plate = await get('https://apigate.10jqka.com.cn/d/platform/dynamicplate/stocks/self/v2/select?' + params, 'omit');
       if (plate.status_code !== 0) throw Error('plate');
       dynamic[row.name] = {data: {codes: plate.data.codes.map(({market, code}) => ({market, code}))}};
     } catch {

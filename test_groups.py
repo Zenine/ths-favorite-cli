@@ -7,6 +7,10 @@ from unittest.mock import Mock
 import groups as g
 
 
+def keyed(codes):
+    return tuple((code, g.market(code)) for code in codes)
+
+
 class Demo:
     def __init__(self):
         self.data = {"anchor": ("0_1", [("600000", "17")])}
@@ -34,7 +38,7 @@ class Demo:
 class GroupTests(unittest.TestCase):
     def setUp(self):
         self.api = Demo()
-        self.plan = {"新组": g.keyed(["600001", "000001"])}
+        self.plan = {"新组": keyed(["600001", "000001"])}
 
     def test_plan(self):
         with TemporaryDirectory() as t:
@@ -195,11 +199,11 @@ class ImportChecks(unittest.TestCase):
         api = Demo()
         api.stocks = Mock(side_effect=[{"000001"}, set()])
         with self.assertRaises(g.Stop):
-            g.sync(api, {"test": g.keyed(["000001"])}, "anchor", True)
+            g.sync(api, {"test": keyed(["000001"])}, "anchor", True)
 
     def test_exact_replay(self):
         api = Demo()
-        plan = {"a": g.keyed(["000001"]), "b": g.keyed(["000002", "600003"])}
+        plan = {"a": keyed(["000001"]), "b": keyed(["000002", "600003"])}
         g.sync(api, plan, "anchor", True)
         g.sync(api, plan, "anchor", True)
         self.assertEqual(len(api.changes), 4)
@@ -294,6 +298,11 @@ class SafetyTests(unittest.TestCase):
         ]
         with self.assertRaises(g.Stop):
             client.auth("test", {})
+
+    def test_group_ids_must_be_list_or_text(self):
+        body = {"version": 1, "ids": 5, "group_list": [{"id": "0_1", "name": "a", "content": "", "num": 0}]}
+        with self.assertRaises(g.Stop):
+            g.decode({"status_code": 0, "data": body})
 
     def test_no_retry_or_transport_details(self):
         client = g.Client()

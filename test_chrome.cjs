@@ -16,7 +16,8 @@ test('只读请求、固定地址、动态组名编码和字段过滤',async () 
     calls.push(url)
     assert.equal(opts.method,'GET')
     assert.equal(opts.redirect,'error')
-    assert.equal(opts.credentials,'include')
+    // 选股接口不带登录会话
+    assert.equal(opts.credentials,url.includes('dynamicplate')?'omit':'include')
     return {ok:true,json:async()=>replies.shift()}
   })
   assert.deepEqual(calls.map(s=>new URL(s).hostname),['t.10jqka.com.cn','ugc.10jqka.com.cn','apigate.10jqka.com.cn'])
@@ -110,6 +111,15 @@ test('动态组条件被拒绝时不当作空组',async()=>{
     {status_code:-100,data:{codes:[]}}]
   const out=await collect(async()=>({ok:true,json:async()=>replies.shift()}))
   assert.deepEqual(Object.keys(out.dynamic),[])
+})
+test('配对码输入框接受首尾带空格的粘贴',()=>{
+  const html=require('node:fs').readFileSync('chrome/popup.html','utf8')
+  const input=html.match(/<input[^>]*>/)[0]
+  assert.doesNotMatch(input,/maxlength/)
+  const pattern=new RegExp('^(?:'+input.match(/pattern="([^"]+)"/)[1]+')$','v')
+  const code='0a'.repeat(16)
+  for(const text of [code,` ${code}`,`${code} `]) assert.ok(pattern.test(text))
+  for(const text of [code.slice(1),code+'0','g'.repeat(32)]) assert.ok(!pattern.test(text))
 })
 test('弹窗提交后清空配对码并给出可读提示',async()=>{
   const vm=require('node:vm')

@@ -355,7 +355,10 @@ def login():
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        self.exit(2, "参数或输出路径无效，请使用 --help 查看说明。\n")
+        self.stop("参数无效，请使用 --help 查看说明。")  # 自带报错会回显输入内容，不显示
+
+    def stop(self, message):
+        self.exit(2, message + "\n")
 
 
 def main():
@@ -371,7 +374,7 @@ def main():
     args = parser.parse_args()
     if args.xlsx and (args.xlsx.suffix.lower() != ".xlsx" or args.xlsx.exists()
                       or not args.xlsx.parent.is_dir()):
-        parser.error("请指定已有目录中不存在的 .xlsx 文件")
+        parser.stop("请指定已有目录中不存在的 .xlsx 文件")
     for key in ("DEBUG", "PWDEBUG", "NODE_DEBUG", "NODE_OPTIONS", "SSLKEYLOGFILE",
                 "PLAYWRIGHT_NODEJS_PATH", "NODE_TLS_REJECT_UNAUTHORIZED",
                 "THS_USERNAME", "THS_PASSWORD"):  # 本命令用不到账号，不传给浏览器子进程

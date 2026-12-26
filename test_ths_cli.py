@@ -142,9 +142,12 @@ class MainTests(unittest.TestCase):
             used = Path(folder) / "used.xlsx"
             used.touch()
             for path in (used, Path(folder) / "out.csv", Path(folder) / "absent" / "out.xlsx"):
-                with self.subTest(path=path), self.assertRaises(SystemExit) as stop:
-                    run_main("--xlsx", str(path))
+                err = io.StringIO()
+                with self.subTest(path=path), patch("sys.argv", ["ths-readonly", "--xlsx", str(path)]), \
+                        contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                    ths.main()
                 self.assertEqual(stop.exception.code, 2)
+                self.assertIn("不存在的 .xlsx 文件", err.getvalue())
             login.assert_not_called()
 
     def test_modes_are_exclusive(self):

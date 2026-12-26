@@ -53,10 +53,6 @@ def market(code):
     raise Stop("只接受沪深北股票和场内 ETF 的六位代码，或股票名称")
 
 
-def keyed(codes):
-    return tuple((code, market(code)) for code in codes)
-
-
 def same(key):
     """沪市股票戴帽或摘帽时，市场编号在 17 和 22 之间变化，对比时视为同一只。"""
     return (key[0], "17") if key[1] == "22" else tuple(key)
@@ -157,6 +153,21 @@ def resolve(plan):
     return result
 
 
+@contextlib.contextmanager
+def reading():
+    """把读取本地清单时的常见错误转成可读提示，此时尚未登录。"""
+    try:
+        yield
+    except FileNotFoundError:
+        raise Stop("找不到文件，请检查路径") from None
+    except UnicodeDecodeError:
+        raise Stop("清单不是 UTF-8 编码，请另存为 UTF-8 后再试") from None
+    except zipfile.BadZipFile:
+        raise Stop("压缩包无法打开，可能已损坏") from None
+    except OSError:
+        raise Stop("无法读取文件，请检查路径和权限") from None
+
+
 def load_lists(path, group=None, *, existing=False):
     """读取压缩包、文本清单或快照中的一个分组。existing 表示分组已在手机上，不限制文本清单对应的组名。"""
     if path.suffix.lower() == ".json":
@@ -230,6 +241,7 @@ def decode(obj):
     expected = body.get("ids")
     if expected:
         keys = re.split("[,|]", expected) if isinstance(expected, str) else expected
+        check(isinstance(keys, list), "分组编号格式异常")
         check({str(k) for k in keys if k} == ids, "分组编号不完整")
     return str(body["version"]), groups
 
@@ -581,6 +593,8 @@ def show(result, facts, notes):
 def diff(api, plan):
     """只读对比清单和手机分组。返回是否全部对比完成。"""
     groups = dict(members(api.groups()[1]))
+    if "我的自选" in plan:
+        groups["我的自选"] = api.stock_list()
     facts = Facts(api, [key for name in plan if groups.get(name, ()) is not None
                         for key in (*plan[name], *groups.get(name, ()))])
     complete = facts.complete
@@ -770,7 +784,8 @@ def remove(api, name, rows, apply, backup, expect):
                   "移除未通过回读核验，不自动重试")
             check({k: v for k, v in state.items() if k != name} == others, "其他分组发生变化，已停止")
             done.append(key[0])
-        check(initial <= api.stocks(), "默认自选与原清单不符，已停止")
+            if len(done) in (1, len(found)):  # 移除第一只后先核对，避免整批移完才发现默认自选被改动
+                check(initial <= api.stocks(), "默认自选与原清单不符，已停止")
     print(repr(name), f"已移除 {len(done)} 只，剩余 {len(left)} 只，已核对")
 
 
@@ -832,9 +847,9 @@ def screen_main(argv):
     parser.add_argument("--save", type=Path, help="把支持导入的股票保存为新的 .txt 清单")
     args = parser.parse_args(argv)
     if not args.question.strip() or args.limit < 1:
-        parser.error("条件为空或数量无效")
+        parser.stop("条件为空或数量无效")
     if args.save and not new_file(args.save, ".txt"):
-        parser.error("请指定已有目录中不存在的 .txt 文件")
+        parser.stop("请指定已有目录中不存在的 .txt 文件")
     account, password = credentials()
     api = Client()
     try:
@@ -1297,7 +1312,10 @@ def seal(pub, value):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        self.exit(2, "参数无效，请使用 --help 查看说明。\n")
+        self.stop("参数无效，请使用 --help 查看说明。")  # 自带报错会回显输入内容，不显示
+
+    def stop(self, message):
+        self.exit(2, message + "\n")
 
 
 def main(argv=None):
@@ -1326,38 +1344,42 @@ def main(argv=None):
     args = parser.parse_args(argv)
     full = args.details or args.xlsx
     if (full or args.anonymous) and (args.command != "list" or args.anchor):
-        parser.error("明细和导出仅用于不带 --anchor 的 list")
+        parser.stop("明细和导出仅用于不带 --anchor 的 list")
     if (args.quotes or args.adjust) and not full:
-        parser.error("--quotes 和 --adjust 需要与 --details 或 --xlsx 合用")
+        parser.stop("--quotes 和 --adjust 需要与 --details 或 --xlsx 合用")
     if args.command in ("snapshot", "changes") and (not args.archive or args.anchor or args.group):
-        parser.error("请指定快照文件")
+        parser.stop("请指定快照文件")
     if args.command == "snapshot" and not new_file(args.archive, ".json"):
-        parser.error("请指定已有目录中不存在的 .json 文件")
+        parser.stop("请指定已有目录中不存在的 .json 文件")
     if args.to and args.command != "changes":
-        parser.error("--to 仅用于 changes")
+        parser.stop("--to 仅用于 changes")
     if args.xlsx and not new_file(args.xlsx, ".xlsx"):
-        parser.error("请指定已有目录中不存在的 .xlsx 文件")
+        parser.stop("请指定已有目录中不存在的 .xlsx 文件")
     existing = args.command in ("diff", "append")
     if existing and (not args.archive or args.anchor):
-        parser.error("diff 和 append 需要清单文件，不使用 --anchor")
+        parser.stop("diff 和 append 需要清单文件，不使用 --anchor")
     removing = args.command in ("remove", "delete")
     suffix = args.archive.suffix.lower() if args.archive else ""
     if removing and (not args.group or args.anchor or suffix != (".txt" if args.command == "remove" else "")):
-        parser.error("remove 需要 .txt 清单和 --group，delete 只需要 --group")
+        parser.stop("remove 需要 .txt 清单和 --group，delete 只需要 --group")
     if args.command == "delete" and args.archive:
-        parser.error("delete 不使用清单文件")
+        parser.stop("delete 不使用清单文件")
     if (args.backup or args.expect is not None) and not (removing and args.apply):
-        parser.error("--backup 和 --expect 仅用于 remove 和 delete 的 --apply")
+        parser.stop("--backup 和 --expect 仅用于 remove 和 delete 的 --apply")
     if removing and args.apply and (args.expect is None or not args.backup or not new_file(args.backup, ".json")):
-        parser.error("删除前请用 --backup 指定新的 .json 文件，并用 --expect 填写预览中的数量")
+        parser.stop("删除前请用 --backup 指定新的 .json 文件，并用 --expect 填写预览中的数量")
     if args.group and not removing and (args.command == "list" or suffix not in (".txt", ".json")):
-        parser.error("--group 仅用于文本清单、快照和删除")
+        parser.stop("--group 仅用于文本清单、快照和删除")
     if suffix == ".json" and args.command not in ("snapshot", "changes") and not args.group:
-        parser.error("使用快照时请用 --group 指定分组")
+        parser.stop("使用快照时请用 --group 指定分组")
     if args.apply and args.command not in ("import", "append", "remove", "delete"):
-        parser.error("该命令不支持 --apply")
+        parser.stop("该命令不支持 --apply")
     if args.command in ("import", "verify") and not (args.archive and args.anchor):
-        parser.error("请指定分组压缩包及 --anchor 旧组名称")
+        parser.stop("请指定分组压缩包及 --anchor 旧组名称")
+    if args.command == "list" and args.archive:
+        parser.stop("list 不使用清单文件")
+    if args.command == "preflight" and (not args.archive or args.anchor):
+        parser.stop("preflight 需要清单文件，不使用 --anchor")
     account, password = credentials()
     api = Client()
     try:
@@ -1375,15 +1397,17 @@ def main(argv=None):
         if removing:
             rows = []
             if args.command == "remove":
-                check(args.archive.stat().st_size < 65536, "清单超过 64 KiB")
-                rows = parse_codes(args.archive.read_bytes(), anything=True)
+                with reading():
+                    check(args.archive.stat().st_size < 65536, "清单超过 64 KiB")
+                    rows = parse_codes(args.archive.read_bytes(), anything=True)
             sign_in(api, account, password)
             if args.command == "remove":
                 remove(api, args.group, rows, args.apply, args.backup, args.expect)
             else:
                 delete(api, args.group, args.apply, args.backup, args.expect)
             return 0
-        plan = load_lists(args.archive, args.group, existing=existing) if args.archive else {}
+        with reading():
+            plan = load_lists(args.archive, args.group, existing=existing) if args.archive else {}
         if not existing:
             for name, codes in plan.items():
                 print(name, len(codes), "条", flush=True)
@@ -1452,7 +1476,9 @@ def main(argv=None):
         return 0
     except Stop as exc:
         print(str(exc), file=sys.stderr)
-    except (KeyboardInterrupt, Exception):  # noqa: BLE001 认证异常可能包含会话信息
+    except KeyboardInterrupt:
+        print("已取消", file=sys.stderr)
+    except Exception:  # noqa: BLE001 认证异常可能包含会话信息
         print("已停止，请先只读核对。原始错误已隐藏。", file=sys.stderr)
     finally:
         api.http.close()
